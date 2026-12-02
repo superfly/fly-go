@@ -200,9 +200,9 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 	return nil
 }
 
-// net/http supports errors.As into http2.StreamError even for its bundled
-// transport. The peer-reset cause is private to each HTTP/2 implementation.
-func isPeerInternalReset(err error) bool {
+// IsPeerInternalReset reports the HTTP/2 peer-reset form returned by net/http.
+// The peer-reset cause is private to each HTTP/2 implementation.
+func IsPeerInternalReset(err error) bool {
 	stream, ok := errors.AsType[http2.StreamError](err)
 	return ok && stream.Code == http2.ErrCodeInternal && stream.Cause != nil && stream.Cause.Error() == "received from peer"
 }
@@ -247,7 +247,7 @@ func (f *Client) do(ctx context.Context, method, endpoint string, in interface{}
 		switch {
 		case err == nil:
 			return nil
-		case errors.Is(err, errno.ErrConnectionRefused), errors.Is(err, errno.ErrConnectionReset), errors.Is(err, io.EOF), isPeerInternalReset(err):
+		case errors.Is(err, errno.ErrConnectionRefused), errors.Is(err, errno.ErrConnectionReset), errors.Is(err, io.EOF), IsPeerInternalReset(err):
 			return err
 		default:
 			return backoff.Permanent(err)

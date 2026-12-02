@@ -519,7 +519,7 @@ func TestPeerInternalResetRejectsOtherErrors(t *testing.T) {
 		http2.StreamError{StreamID: 1, Code: http2.ErrCodeInternal},
 		http2.StreamError{StreamID: 1, Code: http2.ErrCodeInternal, Cause: context.Canceled},
 	} {
-		if isPeerInternalReset(err) {
+		if IsPeerInternalReset(err) {
 			t.Errorf("unexpected retry for %T: %v", err, err)
 		}
 	}
@@ -542,7 +542,7 @@ func TestPeerInternalResetAttemptLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = client._sendRequest(t.Context(), tc.method, "/apps/probe", nil, nil, nil)
-			if !isPeerInternalReset(err) || calls.Load() != tc.attempts {
+			if !IsPeerInternalReset(err) || calls.Load() != tc.attempts {
 				t.Fatalf("%s: attempts=%d, error=%v", tc.method, calls.Load(), err)
 			}
 		})

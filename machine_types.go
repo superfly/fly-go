@@ -53,17 +53,18 @@ type Machine struct {
 	InstanceID string `toml:"instance_id,omitempty" json:"instance_id,omitempty"`
 	Version    string `toml:"version,omitempty" json:"version,omitempty"`
 	// PrivateIP is the internal 6PN address of the machine.
-	PrivateIP         string                `json:"private_ip,omitempty"`
-	CreatedAt         string                `json:"created_at,omitempty"`
-	UpdatedAt         string                `json:"updated_at,omitempty"`
-	Config            *MachineConfig        `json:"config,omitempty"`
-	Events            []*MachineEvent       `json:"events,omitempty"`
-	Checks            []*MachineCheckStatus `json:"checks,omitempty"`
-	LeaseNonce        string                `json:"nonce,omitempty"`
-	HostStatus        HostStatus            `json:"host_status,omitempty" enums:"ok,unknown,unreachable"`
-	HostFeatures      []string              `json:"host_features,omitempty"`
-	Cordoned          bool                  `json:"cordoned"`
-	ContainerStatuses []*ContainerStatus    `json:"containers,omitempty"`
+	PrivateIP             string                `json:"private_ip,omitempty"`
+	CreatedAt             string                `json:"created_at,omitempty"`
+	UpdatedAt             string                `json:"updated_at,omitempty"`
+	Config                *MachineConfig        `json:"config,omitempty"`
+	Events                []*MachineEvent       `json:"events,omitempty"`
+	Checks                []*MachineCheckStatus `json:"checks,omitempty"`
+	LeaseNonce            string                `json:"nonce,omitempty"`
+	HostStatus            HostStatus            `json:"host_status,omitempty" enums:"ok,unknown,unreachable"`
+	SupportsEventTeardown bool                  `json:"supports_event_teardown,omitempty"`
+	HostFeatures          []string              `json:"host_features,omitempty"`
+	Cordoned              bool                  `json:"cordoned"`
+	ContainerStatuses     []*ContainerStatus    `json:"containers,omitempty"`
 
 	// When `host_status` isn't "ok", the config can't be fully retrieved and has to be rebuilt from multiple sources
 	// to form an partial configuration, not suitable to clone or recreate the original machine
@@ -377,10 +378,17 @@ type MachineExitEvent struct {
 	ExitedAt      time.Time `toml:"exited_at,omitempty" json:"exited_at"`
 }
 
+// MachineEventPrecondition identifies one observed state of a Machine version.
+type MachineEventPrecondition struct {
+	Version string
+	EventID string
+}
+
 type StopMachineInput struct {
-	ID      string   `toml:"id,omitempty" json:"id,omitempty"`
-	Signal  string   `toml:"signal,omitempty" json:"signal,omitempty" enums:"SIGHUP,SIGINT,SIGQUIT,SIGKILL,SIGUSR1,SIGUSR2,SIGTERM"`
-	Timeout Duration `toml:"timeout,omitempty" json:"timeout,omitempty" swaggertype:"string" example:"10s"`
+	AtEvent *MachineEventPrecondition `json:"-" toml:"-"`
+	ID      string                    `toml:"id,omitempty" json:"id,omitempty"`
+	Signal  string                    `toml:"signal,omitempty" json:"signal,omitempty" enums:"SIGHUP,SIGINT,SIGQUIT,SIGKILL,SIGUSR1,SIGUSR2,SIGTERM"`
+	Timeout Duration                  `toml:"timeout,omitempty" json:"timeout,omitempty" swaggertype:"string" example:"10s"`
 }
 
 type RestartMachineInput struct {
@@ -399,8 +407,9 @@ type MachineIP struct {
 }
 
 type RemoveMachineInput struct {
-	ID   string `toml:"id,omitempty" json:"id,omitempty"`
-	Kill bool   `toml:"kill,omitempty" json:"kill,omitempty"`
+	AtEvent *MachineEventPrecondition `json:"-" toml:"-"`
+	ID      string                    `toml:"id,omitempty" json:"id,omitempty"`
+	Kill    bool                      `toml:"kill,omitempty" json:"kill,omitempty"`
 }
 
 type MachineRestartPolicy string

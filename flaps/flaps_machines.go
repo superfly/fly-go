@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"time"
 
@@ -70,8 +71,24 @@ func (f *Client) Start(ctx context.Context, appName, machineID string, nonce str
 	return out, nil
 }
 
+var machineEventID = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
+
+func machineEventPath(id string, p *fly.MachineEventPrecondition) (string, error) {
+	if p == nil {
+		return "/" + id, nil
+	}
+	if !machineEventID.MatchString(p.Version) || !machineEventID.MatchString(p.EventID) {
+		return "", errors.New("invalid Machine version or event ID")
+	}
+	return fmt.Sprintf("/%s/versions/%s/events/%s", id, p.Version, p.EventID), nil
+}
+
 func (f *Client) Stop(ctx context.Context, appName string, in fly.StopMachineInput, nonce string) (err error) {
-	stopEndpoint := fmt.Sprintf("/%s/stop", in.ID)
+	path, err := machineEventPath(in.ID, in.AtEvent)
+	if err != nil {
+		return err
+	}
+	stopEndpoint := path + "/stop"
 
 	headers := make(map[string][]string)
 	if nonce != "" {
@@ -237,7 +254,11 @@ func (f *Client) Destroy(ctx context.Context, appName string, input fly.RemoveMa
 		headers[NonceHeader] = []string{nonce}
 	}
 
-	destroyEndpoint := fmt.Sprintf("/%s?kill=%t", input.ID, input.Kill)
+	path, err := machineEventPath(input.ID, input.AtEvent)
+	if err != nil {
+		return err
+	}
+	destroyEndpoint := fmt.Sprintf("%s?kill=%t", path, input.Kill)
 	ctx = contextWithAction(ctx, machineDestroy)
 	ctx = contextWithMachineID(ctx, input.ID)
 
