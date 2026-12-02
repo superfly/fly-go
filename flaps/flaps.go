@@ -161,7 +161,7 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 
 	var sendErr error
 	attempt := func() error {
-		resp, err := f.do(ctx, method, endpoint, in, headers)
+		resp, err := f.do(ctx, method, endpoint, in, headers) //nolint:bodyclose // consumeResponse closes it
 		sendErr = err
 		var retry bool
 		if err == nil {
@@ -172,6 +172,7 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 		if err != nil && !retry {
 			return backoff.Permanent(err)
 		}
+
 		return err
 	}
 
@@ -187,6 +188,7 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 	if sendErr != nil {
 		tracing.RecordError(span, err, "failed to do request")
 	}
+
 	return err
 }
 
@@ -194,15 +196,16 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 // independently return a stream error after consuming a complete value.
 type resetReader struct{ io.Reader }
 
-type bodyReset struct{ error }
+type bodyResetError struct{ error }
 
-func (e bodyReset) Unwrap() error { return e.error }
+func (e bodyResetError) Unwrap() error { return e.error }
 
 func (r *resetReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	if isPeerInternalReset(err) {
-		return n, bodyReset{err}
+		return n, bodyResetError{err}
 	}
+
 	return n, err
 }
 
@@ -236,7 +239,7 @@ func consumeResponse(span trace.Span, resp *http.Response, out interface{}, expe
 	if out != nil {
 		reader := &resetReader{resp.Body}
 		if err := json.NewDecoder(reader).Decode(out); err != nil {
-			_, reset := err.(bodyReset)
+			_, reset := err.(bodyResetError)
 			return reset, fmt.Errorf("failed decoding response: %w", err)
 		}
 	}

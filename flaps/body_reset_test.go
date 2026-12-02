@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/net/http2"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+
+	"golang.org/x/net/http2"
 )
 
 func TestListRetriesResponseBodyReset(t *testing.T) {
@@ -94,7 +95,9 @@ func TestBodyResetRetryBudget(t *testing.T) {
 			if cancelOnRead {
 				cancel()
 			}
+
 			reset := http2.StreamError{Code: http2.ErrCodeInternal, Cause: errors.New("received from peer")}
+
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Request: r, Body: io.NopCloser(iotest.ErrReader(reset))}, nil
 		})
 		var out []string
@@ -106,6 +109,25 @@ func TestBodyResetRetryBudget(t *testing.T) {
 			}
 		} else if calls != 3 || !isPeerInternalReset(err) {
 			t.Fatalf("exhausted: calls=%d err=%v", calls, err)
+		}
+	}
+}
+
+func TestOtherBodyReadErrorsAreTerminal(t *testing.T) {
+	for _, readErr := range []error{
+		io.ErrUnexpectedEOF,
+		http2.StreamError{Code: http2.ErrCodeCancel, Cause: errors.New("received from peer")},
+	} {
+		calls := 0
+		tr := readTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Request: r, Body: io.NopCloser(iotest.ErrReader(readErr))}, nil
+		})
+		var out []string
+		err := newTestFlapsClient(t, tr)._sendRequest(t.Context(), http.MethodGet, "/apps", nil, &out, nil)
+		if calls != 1 || !errors.Is(err, readErr) {
+			t.Fatalf("%v: calls=%d err=%v", readErr, calls, err)
 		}
 	}
 }
