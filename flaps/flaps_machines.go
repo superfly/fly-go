@@ -80,6 +80,7 @@ func machineEventPath(id string, p *fly.MachineEventPrecondition) (string, error
 	if !machineEventID.MatchString(p.Version) || !machineEventID.MatchString(p.EventID) {
 		return "", errors.New("invalid Machine version or event ID")
 	}
+
 	return fmt.Sprintf("/%s/versions/%s/events/%s", id, p.Version, p.EventID), nil
 }
 
