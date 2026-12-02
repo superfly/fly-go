@@ -159,12 +159,57 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 	// timing := instrument.Flaps.Begin()
 	// defer timing.End()
 
-	safeToRetry := method == http.MethodGet
-	resp, err := f.do(ctx, method, endpoint, in, headers, safeToRetry)
-	if err != nil {
-		tracing.RecordError(span, err, "failed to do request")
+	var sendErr error
+	attempt := func() error {
+		resp, err := f.do(ctx, method, endpoint, in, headers) //nolint:bodyclose // consumeResponse closes it
+		sendErr = err
+		var retry bool
+		if err == nil {
+			retry, err = consumeResponse(span, resp, out, expectedStatus)
+		} else {
+			retry = errors.Is(err, errno.ErrConnectionRefused) || errors.Is(err, errno.ErrConnectionReset) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || IsPeerInternalReset(err)
+		}
+		if err != nil && !retry {
+			return backoff.Permanent(err)
+		}
+
 		return err
 	}
+
+	var policy backoff.BackOff = &backoff.StopBackOff{}
+	if method == http.MethodGet {
+		b := backoff.NewExponentialBackOff()
+		b.InitialInterval = 100 * time.Millisecond
+		b.MaxInterval = 500 * time.Millisecond
+		b.RandomizationFactor = 0.5
+		policy = backoff.WithMaxRetries(b, 2)
+	}
+	err = backoff.Retry(attempt, backoff.WithContext(policy, ctx))
+	if sendErr != nil {
+		tracing.RecordError(span, err, "failed to do request")
+	}
+
+	return err
+}
+
+// Tag only resets returned by Body.Read. A custom JSON unmarshaler can
+// independently return a stream error after consuming a complete value.
+type resetReader struct{ io.Reader }
+
+type bodyResetError struct{ error }
+
+func (e bodyResetError) Unwrap() error { return e.error }
+
+func (r *resetReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if IsPeerInternalReset(err) {
+		return n, bodyResetError{err}
+	}
+
+	return n, err
+}
+
+func consumeResponse(span trace.Span, resp *http.Response, out interface{}, expectedStatus int) (bool, error) {
 	defer func() {
 		err := resp.Body.Close()
 		if err != nil {
@@ -183,7 +228,7 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 			responseBody = make([]byte, 0)
 		}
 
-		return &FlapsError{
+		return false, &FlapsError{
 			OriginalError:      handleAPIError(resp.StatusCode, responseBody),
 			ResponseStatusCode: resp.StatusCode,
 			ResponseBody:       responseBody,
@@ -192,12 +237,14 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 		}
 	}
 	if out != nil {
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-			return fmt.Errorf("failed decoding response: %w", err)
+		reader := &resetReader{resp.Body}
+		if err := json.NewDecoder(reader).Decode(out); err != nil {
+			_, reset := err.(bodyResetError)
+			return reset, fmt.Errorf("failed decoding response: %w", err)
 		}
 	}
 
-	return nil
+	return false, nil
 }
 
 // IsPeerInternalReset reports the HTTP/2 peer-reset form returned by net/http.
@@ -207,52 +254,19 @@ func IsPeerInternalReset(err error) bool {
 	return ok && stream.Code == http2.ErrCodeInternal && stream.Cause != nil && stream.Cause.Error() == "received from peer"
 }
 
-// do issues a single HTTP request. When safeToRetry is true, transient network
-// failures are retried.
-//
-// Retry lives here rather than in the shared rehttp transport so in the future
-// we can opt-in other non-GET endpoints that are known to be idempotent.
-func (f *Client) do(ctx context.Context, method, endpoint string, in interface{}, headers map[string][]string, safeToRetry bool) (*http.Response, error) {
-	send := func() (*http.Response, error) {
-		req, err := f.NewRequest(ctx, method, endpoint, in, headers)
-		if err != nil {
-			return nil, err
-		}
-
-		req.Header.Set("User-Agent", f.userAgent)
-		f.attachAffinity(req)
-
-		resp, err := f.httpClient.Do(req)
-		if err == nil {
-			f.captureAffinity(resp)
-		}
-
-		return resp, err
+func (f *Client) do(ctx context.Context, method, endpoint string, in interface{}, headers map[string][]string) (*http.Response, error) {
+	req, err := f.NewRequest(ctx, method, endpoint, in, headers)
+	if err != nil {
+		return nil, err
 	}
 
-	if !safeToRetry {
-		return send()
+	req.Header.Set("User-Agent", f.userAgent)
+	f.attachAffinity(req)
+
+	resp, err := f.httpClient.Do(req)
+	if err == nil {
+		f.captureAffinity(resp)
 	}
-
-	b := backoff.NewExponentialBackOff()
-	b.InitialInterval = 100 * time.Millisecond
-	b.MaxInterval = 500 * time.Millisecond
-	b.RandomizationFactor = 0.5
-
-	var resp *http.Response
-	err := backoff.Retry(func() error {
-		var err error
-		// Body is closed by the caller of do()
-		resp, err = send() //nolint:bodyclose
-		switch {
-		case err == nil:
-			return nil
-		case errors.Is(err, errno.ErrConnectionRefused), errors.Is(err, errno.ErrConnectionReset), errors.Is(err, io.EOF), IsPeerInternalReset(err):
-			return err
-		default:
-			return backoff.Permanent(err)
-		}
-	}, backoff.WithContext(backoff.WithMaxRetries(b, 2), ctx))
 
 	return resp, err
 }
