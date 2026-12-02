@@ -244,6 +244,32 @@ func TestFlaps_GetRetriesOnEOF(t *testing.T) {
 	}
 }
 
+func TestFlapsUnexpectedEOFBeforeHeaders(t *testing.T) {
+	methods := []string{
+		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodOptions, http.MethodTrace, http.MethodConnect,
+	}
+	for _, method := range methods {
+		t.Run(method, func(t *testing.T) {
+			tripper := &scriptedTripper{steps: []step{
+				{err: io.ErrUnexpectedEOF},
+				{err: io.EOF},
+				{err: io.ErrUnexpectedEOF},
+				{body: "{}"},
+			}}
+			client := newTestFlapsClient(t, tripper)
+			err := client._sendRequest(t.Context(), method, "/apps", nil, nil, nil)
+			want := 1
+			if method == http.MethodGet {
+				want = 3
+			}
+			if !errors.Is(err, io.ErrUnexpectedEOF) || tripper.callCount() != want {
+				t.Fatalf("got %d calls and %v, want %d calls and unexpected EOF", tripper.callCount(), err, want)
+			}
+		})
+	}
+}
+
 func TestFlapsGetRetriesRefusedDial(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":"m1"}`)
