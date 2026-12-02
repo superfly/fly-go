@@ -167,7 +167,7 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 		if err == nil {
 			retry, err = consumeResponse(span, resp, out, expectedStatus)
 		} else {
-			retry = errors.Is(err, errno.ErrConnectionRefused) || errors.Is(err, errno.ErrConnectionReset) || errors.Is(err, io.EOF) || isPeerInternalReset(err)
+			retry = errors.Is(err, errno.ErrConnectionRefused) || errors.Is(err, errno.ErrConnectionReset) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || isPeerInternalReset(err)
 		}
 		if err != nil && !retry {
 			return backoff.Permanent(err)
