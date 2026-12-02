@@ -88,6 +88,8 @@ const (
 	managedPostgresExtensionDisable
 	managedPostgresAttachmentCreate
 	managedPostgresAttachmentDelete
+	managedPostgresMaintenanceWindowGet
+	managedPostgresMaintenanceWindowUpdate
 	managedPostgresRoleList
 	managedPostgresRoleMemberList
 	managedPostgresUserDatabasesSet

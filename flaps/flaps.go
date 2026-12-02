@@ -13,18 +13,19 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/superfly/client-signals/go"
 	fly "github.com/superfly/fly-go"
+	"github.com/superfly/fly-go/internal/errno"
 	"github.com/superfly/fly-go/internal/tracing"
 	"github.com/superfly/fly-go/tokens"
 	"github.com/superfly/macaroon"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/net/http2"
 )
 
 const headerFlyRequestId = "fly-request-id"
@@ -134,6 +135,11 @@ func snakeCase(s string) string {
 }
 
 func (f *Client) _sendRequest(ctx context.Context, method, endpoint string, in, out interface{}, headers map[string][]string) error {
+	return f.sendRequestWithStatus(ctx, method, endpoint, in, out, headers, 0)
+}
+
+// A nonzero expectedStatus requires that exact response before decoding out.
+func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint string, in, out interface{}, headers map[string][]string, expectedStatus int) error {
 	actionName := snakeCase(actionFromContext(ctx).String())
 	var caveats []string
 	caveatNames, err := f.getCaveatNames()
@@ -171,7 +177,7 @@ func (f *Client) _sendRequest(ctx context.Context, method, endpoint string, in, 
 
 	span.AddLink(trace.Link{SpanContext: tracing.SpanContextFromHeaders(resp)})
 
-	if resp.StatusCode > 299 {
+	if resp.StatusCode > 299 || (expectedStatus != 0 && resp.StatusCode != expectedStatus) {
 		responseBody, err := io.ReadAll(resp.Body)
 		if err != nil {
 			responseBody = make([]byte, 0)
@@ -192,6 +198,13 @@ func (f *Client) _sendRequest(ctx context.Context, method, endpoint string, in, 
 	}
 
 	return nil
+}
+
+// net/http supports errors.As into http2.StreamError even for its bundled
+// transport. The peer-reset cause is private to each HTTP/2 implementation.
+func isPeerInternalReset(err error) bool {
+	stream, ok := errors.AsType[http2.StreamError](err)
+	return ok && stream.Code == http2.ErrCodeInternal && stream.Cause != nil && stream.Cause.Error() == "received from peer"
 }
 
 // do issues a single HTTP request. When safeToRetry is true, transient network
@@ -234,7 +247,7 @@ func (f *Client) do(ctx context.Context, method, endpoint string, in interface{}
 		switch {
 		case err == nil:
 			return nil
-		case errors.Is(err, syscall.ECONNRESET):
+		case errors.Is(err, errno.ErrConnectionRefused), errors.Is(err, errno.ErrConnectionReset), errors.Is(err, io.EOF), isPeerInternalReset(err):
 			return err
 		default:
 			return backoff.Permanent(err)
@@ -323,7 +336,7 @@ func (f *Client) getCaveatNames() ([]string, error) {
 // handleAPIError returns an error based on the status code and response body.
 func handleAPIError(statusCode int, responseBody []byte) error {
 	switch statusCode / 100 {
-	case 1, 3:
+	case 1, 2, 3:
 		return fmt.Errorf("API returned unexpected status, %d", statusCode)
 	case 4, 5:
 		apiErr := struct {

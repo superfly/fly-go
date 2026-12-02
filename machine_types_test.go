@@ -385,7 +385,7 @@ func TestMachineCacheDriveJSON(t *testing.T) {
 			{
 				name:   "cache drive with size",
 				input:  MachineConfig{CacheDrive: &MachineCacheDrive{SizeMB: 1024}},
-				output: `{"init":{},"cache_drive":{"size_mb":1024}}`,
+				output: `{"init":{},"cache_disk":{"size_mb":1024}}`,
 			},
 			{
 				name:   "nil cache drive omitted",
@@ -676,3 +676,144 @@ func TestReplayCacheUnmarshalJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestMachineCacheDrivePathJSONRoundTrip(t *testing.T) {
+	for _, raw := range []string{
+		`{"cache_drive":{"size_mb":10240,"path":"/cache"}}`,
+		`{"cache_drive":{"size_mb":1024}}`,
+	} {
+		var config MachineConfig
+		if err := json.Unmarshal([]byte(raw), &config); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var roundtrip MachineConfig
+		if err := json.Unmarshal(encoded, &roundtrip); err != nil {
+			t.Fatal(err)
+		}
+		if config.CacheDrive == nil || roundtrip.CacheDrive == nil || *config.CacheDrive != *roundtrip.CacheDrive {
+			t.Fatalf("cache declaration lost during JSON roundtrip: %s", encoded)
+		}
+	}
+}
+
+func TestMachineConfigCacheDiskAliases(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		want        *MachineCacheDrive
+		invalid     bool
+	}{
+		{name: "new mounted", input: `{"cache_disk":{"size_mb":64,"path":"/cache"}}`, want: &MachineCacheDrive{SizeMB: 64, Path: "/cache"}},
+		{name: "legacy mounted", input: `{"cache_drive":{"size_mb":64,"path":"/cache"}}`, want: &MachineCacheDrive{SizeMB: 64, Path: "/cache"}},
+		{name: "legacy raw", input: `{"cache_drive":{"size_mb":1024}}`, want: &MachineCacheDrive{SizeMB: 1024}},
+		{name: "matching aliases", input: `{"cache_disk":{"path":"/cache","size_mb":64},"cache_drive":{"size_mb":64,"path":"/cache"}}`, want: &MachineCacheDrive{SizeMB: 64, Path: "/cache"}},
+		{name: "different sizes", input: `{"cache_disk":{"size_mb":64},"cache_drive":{"size_mb":128}}`, invalid: true},
+		{name: "different paths", input: `{"cache_disk":{"size_mb":64,"path":"/cache"},"cache_drive":{"size_mb":64,"path":"/other"}}`, invalid: true},
+		{name: "null disk conflict", input: `{"cache_disk":null,"cache_drive":{"size_mb":64}}`, invalid: true},
+		{name: "null drive conflict", input: `{"cache_drive":null,"cache_disk":{"size_mb":64}}`, invalid: true},
+		{name: "both null", input: `{"cache_drive":null,"cache_disk":null}`},
+		{name: "disabled", input: `{"cache_disk":{"size_mb":0}}`, want: &MachineCacheDrive{}},
+		{name: "absent", input: `{}`},
+		{name: "invalid legacy type", input: `{"cache_drive":1}`, invalid: true},
+		{name: "invalid new type", input: `{"cache_disk":1}`, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var config MachineConfig
+			err := json.Unmarshal([]byte(tc.input), &config)
+			if (err != nil) != tc.invalid {
+				t.Fatalf("decode error = %v, want invalid %v", err, tc.invalid)
+			}
+			if tc.invalid {
+				return
+			}
+			if (config.CacheDrive == nil) != (tc.want == nil) || (tc.want != nil && *config.CacheDrive != *tc.want) {
+				t.Fatalf("cache = %+v, want %+v", config.CacheDrive, tc.want)
+			}
+			encoded, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := fields["cache_drive"]; ok {
+				t.Fatalf("legacy key emitted: %s", encoded)
+			}
+			if _, ok := fields["cache_disk"]; ok != (tc.want != nil) {
+				t.Fatalf("canonical key presence incorrect: %s", encoded)
+			}
+			var roundtrip MachineConfig
+			if err := json.Unmarshal(encoded, &roundtrip); err != nil {
+				t.Fatal(err)
+			}
+			if (roundtrip.CacheDrive == nil) != (tc.want == nil) || (tc.want != nil && *roundtrip.CacheDrive != *tc.want) {
+				t.Fatalf("roundtrip lost cache: %s", encoded)
+			}
+		})
+	}
+}
+
+func TestMachineConfigJSONPreservesOtherFields(t *testing.T) {
+	var machine Machine
+	err := json.Unmarshal([]byte(`{"id":"abc","config":{"image":"alpine","env":{"HELLO":"world"},"mounts":[{"volume":"vol_abc","path":"/data"}],"cache_drive":{"size_mb":64,"path":"/cache"}}}`), &machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if machine.ID != "abc" || machine.Config.Image != "alpine" || machine.Config.Env["HELLO"] != "world" || len(machine.Config.Mounts) != 1 || machine.Config.Mounts[0].Volume != "vol_abc" {
+		t.Fatalf("unrelated fields lost: %+v", machine)
+	}
+	// Decoding a partial config into an existing value retains omitted fields,
+	// while an explicit null clears the cache, just like standard JSON decoding.
+	if err := json.Unmarshal([]byte(`{"cache_drive":null}`), machine.Config); err != nil {
+		t.Fatal(err)
+	}
+	if machine.Config.CacheDrive != nil || machine.Config.Image != "alpine" {
+		t.Fatalf("partial update lost fields: %+v", machine.Config)
+	}
+}
+
+func TestMachineRootfsUsageUnmarshal(t *testing.T) {
+	for _, tc := range []struct {
+		name, input    string
+		image, overlay *uint64
+		invalid        bool
+	}{
+		{name: "API strings", input: `{"image_bytes":"217579520","overlay_bytes":"0"}`, image: rootfsBytes(217579520), overlay: rootfsBytes(0)},
+		{name: "numbers", input: `{"image_bytes":1024,"overlay_bytes":512}`, image: rootfsBytes(1024), overlay: rootfsBytes(512)},
+		{name: "absent", input: `{}`},
+		{name: "partial", input: `{"image_bytes":"1024"}`, image: rootfsBytes(1024)},
+		{name: "null", input: `{"image_bytes":null,"overlay_bytes":null}`},
+		{name: "negative", input: `{"image_bytes":"-1"}`, invalid: true},
+		{name: "overflow", input: `{"image_bytes":"18446744073709551616"}`, invalid: true},
+		{name: "invalid", input: `{"image_bytes":"abc"}`, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req MachineRequest
+			err := json.Unmarshal([]byte(`{"rootfs_usage":`+tc.input+`}`), &req)
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("expected invalid measurement to fail decoding")
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if req.RootfsUsage == nil {
+				t.Fatal("missing rootfs usage")
+			}
+			for _, field := range []struct{ got, want *uint64 }{{req.RootfsUsage.ImageBytes, tc.image}, {req.RootfsUsage.OverlayBytes, tc.overlay}} {
+				if (field.got == nil) != (field.want == nil) || (field.got != nil && *field.got != *field.want) {
+					t.Fatalf("unexpected measurement: %+v", req.RootfsUsage)
+				}
+			}
+		})
+	}
+}
+
+func rootfsBytes(value uint64) *uint64 { return &value }

@@ -292,6 +292,7 @@ type MachineImageRef struct {
 }
 
 type MachineEvent struct {
+	ID        string          `toml:"id,omitempty" json:"id,omitempty"`
 	Type      string          `toml:"type,omitempty" json:"type,omitempty"`
 	Status    string          `toml:"status,omitempty" json:"status,omitempty"`
 	Request   *MachineRequest `toml:"request,omitempty" json:"request,omitempty"`
@@ -304,9 +305,49 @@ func (e *MachineEvent) Time() time.Time {
 }
 
 type MachineRequest struct {
+	RootfsUsage  *MachineRootfsUsage  `toml:"rootfs_usage,omitempty" json:"rootfs_usage,omitempty"`
 	ExitEvent    *MachineExitEvent    `toml:"exit_event,omitempty" json:"exit_event,omitempty"`
 	MonitorEvent *MachineMonitorEvent `toml:"MonitorEvent,omitempty" json:"MonitorEvent,omitempty"`
 	RestartCount int                  `toml:"restart_count,omitempty" json:"restart_count,omitempty"`
+}
+
+// MachineRootfsUsage records storage measured at a lifecycle transition.
+// Nil byte counts are unmeasured; zero is a known measurement.
+type MachineRootfsUsage struct {
+	ImageBytes   *uint64 `toml:"image_bytes,omitempty" json:"image_bytes,omitempty"`
+	OverlayBytes *uint64 `toml:"overlay_bytes,omitempty" json:"overlay_bytes,omitempty"`
+}
+
+// The Machines API encodes protobuf uint64 values as decimal strings.
+// Accept numbers too, for compatibility with other JSON producers.
+func (u *MachineRootfsUsage) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ImageBytes   *json.Number `json:"image_bytes"`
+		OverlayBytes *json.Number `json:"overlay_bytes"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var decoded MachineRootfsUsage
+	for _, field := range []struct {
+		value *json.Number
+		dest  **uint64
+	}{
+		{raw.ImageBytes, &decoded.ImageBytes},
+		{raw.OverlayBytes, &decoded.OverlayBytes},
+	} {
+		if field.value == nil {
+			continue
+		}
+		var value uint64
+		if err := json.Unmarshal([]byte(field.value.String()), &value); err != nil {
+			return err
+		}
+		*field.dest = &value
+	}
+	*u = decoded
+
+	return nil
 }
 
 // returns the ExitCode from MonitorEvent if it exists, otherwise ExitEvent
@@ -435,8 +476,11 @@ type MachineRootfs struct {
 }
 
 type MachineCacheDrive struct {
-	// Beta: size of the cache drive in MiB. At most 51200; 0 uses the default
+	// Size of the cache disk in MiB. Between 16 and 51200.
+	// Changing the size discards the disk's contents.
 	SizeMB uint64 `toml:"size_mb,omitempty" json:"size_mb,omitempty"`
+	// Absolute path in the Machine at which to mount the cache disk.
+	Path string `toml:"path,omitempty" json:"path,omitempty"`
 }
 
 // MachineSpot configures spot pricing behavior for a Machine
@@ -642,7 +686,7 @@ var (
 )
 
 type MachineCheck struct {
-	// The port to connect to, often the same as internal_port
+	// The port to connect to. Required for top-level checks
 	Port *int `toml:"port,omitempty" json:"port,omitempty"`
 	// tcp or http
 	Type *string `toml:"type,omitempty" json:"type,omitempty"`
@@ -669,7 +713,7 @@ type MachineCheck struct {
 }
 
 type MachineServiceCheck struct {
-	// The port to connect to, often the same as internal_port
+	// The port to connect to. Defaults to the service's internal_port
 	Port *int `toml:"port,omitempty" json:"port,omitempty"`
 	// tcp or http
 	Type *string `toml:"type,omitempty" json:"type,omitempty"`
@@ -953,8 +997,9 @@ type MachineConfig struct {
 	// Beta: the size of the Machine's root filesystem and whether it persists. This field may be
 	// removed in the future
 	Rootfs *MachineRootfs `toml:"rootfs,omitempty" json:"rootfs,omitempty"`
-	// Beta: a cache drive attached to the Machine. This field may be removed in the future
-	CacheDrive *MachineCacheDrive `toml:"cache_drive,omitempty" json:"cache_drive,omitempty"`
+	// Semi-durable cache disk attached to the Machine. Contents generally survive Machine stops, restarts, and updates,
+	// but durability is not guaranteed. Expect Machines to start with an empty cache disk at any time
+	CacheDrive *MachineCacheDrive `toml:"cache_disk,omitempty" json:"cache_disk,omitempty"`
 
 	// Spot pricing settings for the Machine
 	Spot *MachineSpot `toml:"spot,omitempty" json:"spot,omitempty"`
@@ -963,6 +1008,46 @@ type MachineConfig struct {
 	VMSize string `toml:"size,omitempty" json:"size,omitempty"`
 	// Deprecated: use Service.Autostart instead
 	DisableMachineAutostart *bool `toml:"disable_machine_autostart,omitempty" json:"disable_machine_autostart,omitempty"`
+}
+
+// UnmarshalJSON accepts both cache_drive and cache_disk, including in stored
+// Machine configurations.
+func (c *MachineConfig) UnmarshalJSON(data []byte) error {
+	type plain MachineConfig
+	decoded := plain(*c)
+	input := struct {
+		*plain
+		Disk  json.RawMessage `json:"cache_disk"`
+		Drive json.RawMessage `json:"cache_drive"`
+	}{plain: &decoded}
+	if err := json.Unmarshal(data, &input); err != nil {
+		return err
+	}
+	var disk, drive *MachineCacheDrive
+	if input.Disk != nil {
+		if err := json.Unmarshal(input.Disk, &disk); err != nil {
+			return fmt.Errorf("invalid config.cache_disk: %w", err)
+		}
+	}
+	if input.Drive != nil {
+		if err := json.Unmarshal(input.Drive, &drive); err != nil {
+			return fmt.Errorf("invalid config.cache_drive: %w", err)
+		}
+	}
+	if input.Disk != nil && input.Drive != nil {
+		if (disk == nil) != (drive == nil) || (disk != nil && *disk != *drive) {
+			return fmt.Errorf("config.cache_disk and config.cache_drive must match when both are specified")
+		}
+	}
+	switch {
+	case input.Disk != nil:
+		decoded.CacheDrive = disk
+	case input.Drive != nil:
+		decoded.CacheDrive = drive
+	}
+	*c = MachineConfig(decoded)
+
+	return nil
 }
 
 func (c *MachineConfig) ProcessGroup() string {

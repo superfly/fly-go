@@ -6,14 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 	"testing"
 
 	"github.com/superfly/client-signals/go"
+	"github.com/superfly/fly-go/internal/errno"
+	"golang.org/x/net/http2"
 )
 
 func TestNewWithOptionsSetsCookieJar(t *testing.T) {
@@ -196,7 +199,7 @@ func (c *captureTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func connReset() error {
-	return fmt.Errorf("read tcp: %w", syscall.ECONNRESET)
+	return fmt.Errorf("read tcp: %w", errno.ErrConnectionReset)
 }
 
 func newTestFlapsClient(t *testing.T, transport http.RoundTripper) *Client {
@@ -225,6 +228,89 @@ func TestFlaps_GetRetriesOnConnReset(t *testing.T) {
 	}
 }
 
+func TestFlaps_GetRetriesOnEOF(t *testing.T) {
+	tripper := &scriptedTripper{steps: []step{
+		{err: io.EOF},
+		{err: io.EOF},
+		{body: `{}`},
+	}}
+	client := newTestFlapsClient(t, tripper)
+
+	if err := client._sendRequest(context.Background(), http.MethodGet, "/apps", nil, nil, nil); err != nil {
+		t.Fatalf("_sendRequest: %v", err)
+	}
+	if got := tripper.callCount(); got != 3 {
+		t.Fatalf("call count = %d, want 3", got)
+	}
+}
+
+func TestFlapsGetRetriesRefusedDial(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":"m1"}`)
+	}))
+	defer server.Close()
+	unused, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusedAddr := unused.Addr().String()
+	if err := unused.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var dials atomic.Int32
+	dialer := &net.Dialer{}
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if dials.Add(1) == 1 {
+			addr = refusedAddr
+		}
+
+		return dialer.DialContext(ctx, network, addr)
+	}}
+	defer transport.CloseIdleConnections()
+	t.Setenv("FLY_FLAPS_BASE_URL", server.URL)
+	client, err := NewWithOptions(t.Context(), NewClientOpts{Transport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := client.Get(t.Context(), "app", "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != "m1" || dials.Load() != 2 {
+		t.Fatalf("machine = %q, dials = %d", m.ID, dials.Load())
+	}
+}
+
+func TestFlaps_GetRetriesHTTP2InternalError(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("protocol = %s, want HTTP/2", r.Proto)
+		}
+		if calls.Add(1) == 1 {
+			panic(http.ErrAbortHandler) // Send RST_STREAM(INTERNAL_ERROR) before response headers.
+		}
+		fmt.Fprint(w, `{"id":"m1"}`)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+
+	t.Setenv("FLY_FLAPS_BASE_URL", server.URL)
+	client, err := NewWithOptions(t.Context(), NewClientOpts{Transport: server.Client().Transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := client.Get(t.Context(), "app", "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != "m1" || calls.Load() != 2 {
+		t.Fatalf("machine = %q, calls = %d", m.ID, calls.Load())
+	}
+}
+
 func TestFlaps_GetGivesUpAfterMaxRetries(t *testing.T) {
 	tripper := &scriptedTripper{steps: []step{
 		{err: connReset()},
@@ -237,7 +323,7 @@ func TestFlaps_GetGivesUpAfterMaxRetries(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error after retries exhausted, got nil")
 	}
-	if !errors.Is(err, syscall.ECONNRESET) {
+	if !errors.Is(err, errno.ErrConnectionReset) {
 		t.Fatalf("error chain does not contain ECONNRESET: %v", err)
 	}
 	if got := tripper.callCount(); got != 3 {
@@ -422,5 +508,43 @@ func TestSnakeCase(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s, got '%v', want '%v'", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestPeerInternalResetRejectsOtherErrors(t *testing.T) {
+	peer := errors.New("received from peer")
+	for _, err := range []error{
+		errors.New("stream error: stream ID 1; INTERNAL_ERROR; received from peer"),
+		http2.StreamError{StreamID: 1, Code: http2.ErrCodeCancel, Cause: peer},
+		http2.StreamError{StreamID: 1, Code: http2.ErrCodeInternal},
+		http2.StreamError{StreamID: 1, Code: http2.ErrCodeInternal, Cause: context.Canceled},
+	} {
+		if isPeerInternalReset(err) {
+			t.Errorf("unexpected retry for %T: %v", err, err)
+		}
+	}
+}
+
+func TestPeerInternalResetAttemptLimits(t *testing.T) {
+	for _, tc := range []struct {
+		method   string
+		attempts int32
+	}{{"GET", 3}, {"POST", 1}, {"PUT", 1}, {"PATCH", 1}, {"DELETE", 1}} {
+		t.Run(tc.method, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); panic(http.ErrAbortHandler) }))
+			srv.EnableHTTP2 = true
+			srv.StartTLS()
+			defer srv.Close()
+			t.Setenv("FLY_FLAPS_BASE_URL", srv.URL)
+			client, err := NewWithOptions(t.Context(), NewClientOpts{Transport: srv.Client().Transport})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = client._sendRequest(t.Context(), tc.method, "/apps/probe", nil, nil, nil)
+			if !isPeerInternalReset(err) || calls.Load() != tc.attempts {
+				t.Fatalf("%s: attempts=%d, error=%v", tc.method, calls.Load(), err)
+			}
+		})
 	}
 }
