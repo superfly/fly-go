@@ -8,9 +8,11 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -412,6 +414,10 @@ func TestManagedPostgresUsersPreserveEscapedPaths(t *testing.T) {
 
 			return "/v1/postgres/a%2F..%2Fb/users/user%2F..%2Fname"
 		}},
+		{name: "percent", clusterID: "a%b", username: "user%name", expectedURI: managedPostgresUserURIs("a%25b", "user%25name", "user%25name")},
+		{name: "space", clusterID: "a b", username: "user name", expectedURI: managedPostgresUserURIs("a%20b", "user%20name", "user+name")},
+		{name: "non_ascii", clusterID: "é", username: "é", expectedURI: managedPostgresUserURIs("%C3%A9", "%C3%A9", "%C3%A9")},
+		{name: "plus", clusterID: "a+b", username: "a+b", expectedURI: managedPostgresUserURIs("a+b", "a+b", "a%2Bb")},
 	}
 
 	for _, operation := range operations {
@@ -425,6 +431,28 @@ func TestManagedPostgresUsersPreserveEscapedPaths(t *testing.T) {
 					t.Fatalf("request URI = %q, want %q", got, want)
 				}
 			})
+		}
+	}
+}
+
+// managedPostgresUserURIs returns the request URI each operation in
+// TestManagedPostgresUsersPreserveEscapedPaths sends, given the escaped
+// cluster ID and username path segments and the encoded role query value.
+func managedPostgresUserURIs(id, username, roleQuery string) func(string) string {
+	return func(operation string) string {
+		switch operation {
+		case "list", "create":
+			return "/v1/postgres/" + id + "/users"
+		case "rotate":
+			return "/v1/postgres/" + id + "/users/" + username + "/rotate_password"
+		case "set_databases":
+			return "/v1/postgres/" + id + "/users/" + username + "/databases"
+		case "roles":
+			return "/v1/postgres/" + id + "/roles?limit=1000"
+		case "role_members":
+			return "/v1/postgres/" + id + "/roles/members?limit=1000&role=" + roleQuery
+		default:
+			return "/v1/postgres/" + id + "/users/" + username
 		}
 	}
 }
@@ -2058,6 +2086,77 @@ func TestListManagedPostgresRolesRetriesFailedPage(t *testing.T) {
 	}
 }
 
+func TestListManagedPostgresRolesGivesUpOnPageThatKeepsFailing(t *testing.T) {
+	transport := &listAppsRoundTripper{
+		bodies: []string{
+			`{"data":[{"name":"a","member_count":1}],"next_cursor":"page-2"}`,
+			`{"error":"boom"}`,
+			`{"error":"boom"}`,
+			`{"error":"boom"}`,
+			`{"error":"boom"}`,
+		},
+		statuses: []int{0, 500, 500, 500, 500},
+	}
+	client := newTestFlapsClient(t, transport)
+
+	roles, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+	var ferr *FlapsError
+	if !errors.As(err, &ferr) || ferr.ResponseStatusCode != http.StatusInternalServerError {
+		t.Fatalf("ListManagedPostgresRoles() error = %v, want a 500 FlapsError", err)
+	}
+	if roles != nil {
+		t.Fatalf("roles = %#v, want nil", roles)
+	}
+	if len(transport.requests) != 5 {
+		t.Fatalf("request count = %d, want 5", len(transport.requests))
+	}
+	for i, req := range transport.requests[1:] {
+		if got, want := req.URL.Query().Get("cursor"), "page-2"; got != want {
+			t.Fatalf("attempt %d cursor = %q, want %q", i+1, got, want)
+		}
+	}
+}
+
+func TestListManagedPostgresRolesStopsWhenCanceledBetweenPages(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var requests atomic.Int32
+	var secondCursor atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			fmt.Fprint(w, `{"data":[{"name":"a","member_count":1}],"next_cursor":"page-2"}`)
+			return
+		}
+		// The client asks for page 2 only after it has read page 1. Cancel
+		// now, and answer only once the client has dropped the request.
+		secondCursor.Store(r.URL.Query().Get("cursor"))
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	t.Setenv("FLY_FLAPS_BASE_URL", server.URL)
+	client, err := NewWithOptions(context.Background(), NewClientOpts{})
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+
+	roles, err := client.ListManagedPostgresRoles(ctx, "mpg-123")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ListManagedPostgresRoles() error = %v, want context.Canceled", err)
+	}
+	if roles != nil {
+		t.Fatalf("roles = %#v, want nil", roles)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("server saw %d requests, want 2", got)
+	}
+	if got, want := secondCursor.Load(), "page-2"; got != want {
+		t.Fatalf("second request cursor = %v, want %q", got, want)
+	}
+}
+
 func TestListManagedPostgresRolesEmptyIsNotNil(t *testing.T) {
 	transport := &managedPostgresRoundTripper{statusCode: http.StatusOK, body: `{"data":[]}`}
 	client := newTestFlapsClient(t, transport)
@@ -2181,6 +2280,18 @@ func TestManagedPostgresRolesAndLimitsClassifyNotImplemented(t *testing.T) {
 			}
 			if got, want := err.Error(), operation.message; got != want {
 				t.Fatalf("request error = %q, want %q", got, want)
+			}
+		})
+		t.Run(operation.name+"/internal_error", func(t *testing.T) {
+			transport := &managedPostgresRoundTripper{statusCode: http.StatusInternalServerError, body: `{"error":"boom"}`}
+
+			err := operation.run(newTestFlapsClient(t, transport))
+			var ferr *FlapsError
+			if !errors.As(err, &ferr) || ferr.ResponseStatusCode != http.StatusInternalServerError {
+				t.Fatalf("request error = %v, want a 500 FlapsError", err)
+			}
+			if errors.Is(err, ErrFlapsNotImplemented) {
+				t.Fatalf("request error = %v, unexpectedly classified as not implemented", err)
 			}
 		})
 	}
