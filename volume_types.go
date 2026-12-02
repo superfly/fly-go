@@ -22,6 +22,12 @@ type Volume struct {
 	SnapshotRetention    int       `json:"snapshot_retention"`
 	AutoBackupEnabled    bool      `json:"auto_backup_enabled"`
 	HostStatus           string    `json:"host_status,omitempty"`
+
+	// PreferredHostFeaturesMatched reports, on the response to a create that set
+	// PreferHostFeatures, whether the chosen host has every preferred feature.
+	// It is nil when the create sent no preference or the preference was ignored,
+	// and on every other Volume response. It is not stored on the volume.
+	PreferredHostFeaturesMatched *bool `json:"preferred_host_features_matched,omitempty"`
 }
 
 func (v Volume) IsAttached() bool {
@@ -50,6 +56,17 @@ type CreateVolumeRequest struct {
 	// If the volume is going to be attached to a new machine, make the placement logic aware of it
 	ComputeRequirements *MachineGuest `json:"compute"`
 	ComputeImage        string        `json:"compute_image,omitempty"`
+
+	// PreferHostFeatures ranks eligible hosts that report all of these features
+	// first, for this create only. Unlike ComputeRequirements.RequiredHostFeatures
+	// it is not stored on the volume, so later migrations ignore it. If no
+	// preferred host fits, the volume is placed normally. Forks (SourceVolumeID)
+	// accept it too.
+	// If the list is invalid (malformed, duplicated or too long) or any feature is
+	// not enabled for the organization, the preference is ignored without an error
+	// and Volume.PreferredHostFeaturesMatched is nil; otherwise that field reports
+	// the outcome.
+	PreferHostFeatures []string `json:"prefer_host_features,omitempty"`
 }
 
 type UpdateVolumeRequest struct {
