@@ -10,8 +10,10 @@ import (
 	"net/url"
 )
 
-type sessionClientKey struct{}
-type sessionProxyKey struct{}
+type (
+	sessionClientKey struct{}
+	sessionProxyKey  struct{}
+)
 
 // WithCLISessionClient shares an HTTP connection pool across a CLI login.
 // Call close after the last request, including the authenticated user lookup.
@@ -22,12 +24,13 @@ func WithCLISessionClient(ctx context.Context) (context.Context, func()) {
 		base = http.DefaultTransport
 	}
 	tr, ok := base.(*http.Transport)
-	if !ok || tr.DialContext == nil || tr.DialTLS != nil || tr.DialTLSContext != nil {
+	if !ok || tr.DialContext == nil || tr.DialTLSContext != nil || tr.DialTLS != nil { //nolint:staticcheck // Preserve legacy custom TLS dialers.
 		return ctx, func() {}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	transport := newSessionTransport(ctx, tr)
 	client.Transport = transport
+
 	return context.WithValue(ctx, sessionClientKey{}, &client), func() {
 		cancel()
 		transport.close()
@@ -45,6 +48,7 @@ func doSessionRequest(req *http.Request) (*http.Response, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
+
 	return client.Do(req)
 }
 
@@ -70,6 +74,7 @@ func newSessionTransport(ctx context.Context, base *http.Transport) *sessionTran
 		if v6 && errors.Is(err, io.EOF) && net.ParseIP(host) == nil && ctx.Err() == nil && dialCtx.Err() == nil {
 			conn, _, err = sessionHandshake(dialCtx, direct, "tcp4", addr, host)
 		}
+
 		return conn, err
 	}
 	proxied := base.Clone()
@@ -77,6 +82,7 @@ func newSessionTransport(ctx context.Context, base *http.Transport) *sessionTran
 		proxy, _ := req.Context().Value(sessionProxyKey{}).(*url.URL)
 		return proxy, nil
 	}
+
 	return &sessionTransport{direct: direct, proxied: proxied, proxy: base.Proxy}
 }
 
@@ -92,12 +98,14 @@ func (s *sessionTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			if req.Body != nil {
 				req.Body.Close()
 			}
+
 			return nil, err
 		}
 		if proxy != nil {
 			return s.proxied.RoundTrip(req.WithContext(context.WithValue(req.Context(), sessionProxyKey{}, proxy)))
 		}
 	}
+
 	return s.direct.RoundTrip(req)
 }
 
@@ -125,5 +133,6 @@ func sessionHandshake(dialCtx context.Context, direct *http.Transport, network, 
 		raw.Close()
 		return nil, ok && peer.IP.To4() == nil, err
 	}
+
 	return conn, false, nil
 }

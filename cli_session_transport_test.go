@@ -42,22 +42,27 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 	f.base = http.DefaultTransport.(*http.Transport).Clone()
 	f.base.Proxy = nil
 	f.base.TLSClientConfig = &tls.Config{RootCAs: roots}
-	f.base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		addr = listener.Addr().String()
+	f.base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		addr := listener.Addr().String()
 		if network == "tcp4" {
 			f.fallback.Add(1)
 			addr = server.Listener.Addr().String()
 		}
+
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
+
 	return f
 }
+
 func (f *sessionFixture) client(t *testing.T, ctx context.Context) *http.Client {
 	t.Helper()
 	tr := newSessionTransport(ctx, f.base)
 	t.Cleanup(tr.close)
+
 	return &http.Client{Transport: tr, Timeout: 4 * time.Second}
 }
+
 func (f *sessionFixture) eofAfterClientHello(t *testing.T, onHello func()) {
 	t.Helper()
 	go func() {
@@ -75,6 +80,7 @@ func (f *sessionFixture) eofAfterClientHello(t *testing.T, onHello func()) {
 		}
 	}()
 }
+
 func sessionPost(ctx context.Context, client *http.Client, host string) error {
 	req, err := http.NewRequestWithContext(ctx, "POST", "https://"+host+"/api/v1/cli_sessions", strings.NewReader("{}"))
 	if err != nil {
@@ -86,8 +92,10 @@ func sessionPost(ctx context.Context, client *http.Client, host string) error {
 	}
 	defer resp.Body.Close()
 	_, err = io.Copy(io.Discard, resp.Body)
+
 	return err
 }
+
 func TestSessionFallbackReusesIPv4(t *testing.T) {
 	f := newSessionFixture(t)
 	ctx := t.Context()
@@ -102,6 +110,7 @@ func TestSessionFallbackReusesIPv4(t *testing.T) {
 		t.Fatalf("posts=%d IPv4 dials=%d", f.posts.Load(), f.fallback.Load())
 	}
 }
+
 func TestSessionFallbackVerifiesCertificate(t *testing.T) {
 	for _, tc := range []struct {
 		name, host string
@@ -121,6 +130,7 @@ func TestSessionFallbackVerifiesCertificate(t *testing.T) {
 		})
 	}
 }
+
 func TestSessionFallbackCanceled(t *testing.T) {
 	f := newSessionFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -131,6 +141,7 @@ func TestSessionFallbackCanceled(t *testing.T) {
 		t.Fatalf("err=%v IPv4 dials=%d", err, f.fallback.Load())
 	}
 }
+
 func (f *sessionFixture) serveIPv6(t *testing.T, h http.Handler, http2 bool) {
 	s := httptest.NewUnstartedServer(h)
 	s.Listener.Close()
@@ -139,6 +150,7 @@ func (f *sessionFixture) serveIPv6(t *testing.T, h http.Handler, http2 bool) {
 	s.StartTLS()
 	t.Cleanup(s.Close)
 }
+
 func TestSessionFallbackHealthyIPv6(t *testing.T) {
 	f := newSessionFixture(t)
 	var posts atomic.Int32
@@ -147,13 +159,14 @@ func TestSessionFallbackHealthyIPv6(t *testing.T) {
 		if r.ProtoMajor != 2 {
 			t.Errorf("negotiated %s", r.Proto)
 		}
-		w.WriteHeader(201)
+		w.WriteHeader(http.StatusCreated)
 	}), true)
 	err := sessionPost(t.Context(), f.client(t, t.Context()), "example.com")
 	if err != nil || f.fallback.Load() != 0 || posts.Load() != 1 {
 		t.Fatalf("err=%v IPv4 dials=%d posts=%d", err, f.fallback.Load(), posts.Load())
 	}
 }
+
 func TestSessionFallbackNeverReplaysPost(t *testing.T) {
 	f := newSessionFixture(t)
 	var received atomic.Int32
@@ -171,6 +184,7 @@ func TestSessionFallbackNeverReplaysPost(t *testing.T) {
 		t.Fatalf("err=%v received=%d IPv4 dials=%d", err, received.Load(), f.fallback.Load())
 	}
 }
+
 func TestSessionFallbackHonorsProxy(t *testing.T) {
 	f := newSessionFixture(t)
 	var hits, calls atomic.Int32
@@ -179,7 +193,7 @@ func TestSessionFallbackHonorsProxy(t *testing.T) {
 		if r.Method != "CONNECT" {
 			t.Errorf("method %s", r.Method)
 		}
-		http.Error(w, "proxy refused", 502)
+		http.Error(w, "proxy refused", http.StatusBadGateway)
 	}))
 	defer proxy.Close()
 	u, err := url.Parse(proxy.URL)
@@ -191,6 +205,7 @@ func TestSessionFallbackHonorsProxy(t *testing.T) {
 		if addr != u.Host {
 			return nil, fmt.Errorf("unexpected direct dial %s", addr)
 		}
+
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
 	err = sessionPost(t.Context(), f.client(t, t.Context()), "example.com")
