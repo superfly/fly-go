@@ -1,0 +1,200 @@
+package fly
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type sessionFixture struct {
+	base            *http.Transport
+	ipv6            net.Listener
+	posts, fallback atomic.Int32
+}
+
+func newSessionFixture(t *testing.T) *sessionFixture {
+	t.Helper()
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	f := &sessionFixture{ipv6: listener}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.posts.Add(1)
+		io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	f.base = http.DefaultTransport.(*http.Transport).Clone()
+	f.base.Proxy = nil
+	f.base.TLSClientConfig = &tls.Config{RootCAs: roots}
+	f.base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		addr = listener.Addr().String()
+		if network == "tcp4" {
+			f.fallback.Add(1)
+			addr = server.Listener.Addr().String()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	return f
+}
+func (f *sessionFixture) client(t *testing.T, ctx context.Context) *http.Client {
+	t.Helper()
+	tr := newSessionTransport(ctx, f.base)
+	t.Cleanup(tr.close)
+	return &http.Client{Transport: tr, Timeout: 4 * time.Second}
+}
+func (f *sessionFixture) eofAfterClientHello(t *testing.T, onHello func()) {
+	t.Helper()
+	go func() {
+		conn, err := f.ipv6.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var header [5]byte
+		if _, err = io.ReadFull(conn, header[:]); err != nil {
+			return
+		}
+		if _, err = io.CopyN(io.Discard, conn, int64(header[3])*256+int64(header[4])); err == nil && onHello != nil {
+			onHello()
+		}
+	}()
+}
+func sessionPost(ctx context.Context, client *http.Client, host string) error {
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://"+host+"/api/v1/cli_sessions", strings.NewReader("{}"))
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, err = io.Copy(io.Discard, resp.Body)
+	return err
+}
+func TestSessionFallbackReusesIPv4(t *testing.T) {
+	f := newSessionFixture(t)
+	ctx := t.Context()
+	client := f.client(t, ctx)
+	f.eofAfterClientHello(t, nil)
+	for range 2 {
+		if err := sessionPost(ctx, client, "example.com"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.posts.Load() != 2 || f.fallback.Load() != 1 {
+		t.Fatalf("posts=%d IPv4 dials=%d", f.posts.Load(), f.fallback.Load())
+	}
+}
+func TestSessionFallbackVerifiesCertificate(t *testing.T) {
+	for _, tc := range []struct {
+		name, host string
+		trusted    bool
+	}{{"hostname", "other.invalid", true}, {"issuer", "example.com", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSessionFixture(t)
+			if !tc.trusted {
+				f.base.TLSClientConfig.RootCAs = x509.NewCertPool()
+			}
+			f.eofAfterClientHello(t, nil)
+			err := sessionPost(t.Context(), f.client(t, t.Context()), tc.host)
+			var verify *tls.CertificateVerificationError
+			if !errors.As(err, &verify) || f.posts.Load() != 0 || f.fallback.Load() != 1 {
+				t.Fatalf("err=%v posts=%d IPv4 dials=%d", err, f.posts.Load(), f.fallback.Load())
+			}
+		})
+	}
+}
+func TestSessionFallbackCanceled(t *testing.T) {
+	f := newSessionFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.eofAfterClientHello(t, cancel)
+	err := sessionPost(ctx, f.client(t, ctx), "example.com")
+	if !errors.Is(err, context.Canceled) || f.fallback.Load() != 0 {
+		t.Fatalf("err=%v IPv4 dials=%d", err, f.fallback.Load())
+	}
+}
+func (f *sessionFixture) serveIPv6(t *testing.T, h http.Handler, http2 bool) {
+	s := httptest.NewUnstartedServer(h)
+	s.Listener.Close()
+	s.Listener = f.ipv6
+	s.EnableHTTP2 = http2
+	s.StartTLS()
+	t.Cleanup(s.Close)
+}
+func TestSessionFallbackHealthyIPv6(t *testing.T) {
+	f := newSessionFixture(t)
+	var posts atomic.Int32
+	f.serveIPv6(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		if r.ProtoMajor != 2 {
+			t.Errorf("negotiated %s", r.Proto)
+		}
+		w.WriteHeader(201)
+	}), true)
+	err := sessionPost(t.Context(), f.client(t, t.Context()), "example.com")
+	if err != nil || f.fallback.Load() != 0 || posts.Load() != 1 {
+		t.Fatalf("err=%v IPv4 dials=%d posts=%d", err, f.fallback.Load(), posts.Load())
+	}
+}
+func TestSessionFallbackNeverReplaysPost(t *testing.T) {
+	f := newSessionFixture(t)
+	var received atomic.Int32
+	f.serveIPv6(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received.Add(1)
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		c.Close()
+	}), false)
+	err := sessionPost(t.Context(), f.client(t, t.Context()), "example.com")
+	if !errors.Is(err, io.EOF) || received.Load() != 1 || f.fallback.Load() != 0 {
+		t.Fatalf("err=%v received=%d IPv4 dials=%d", err, received.Load(), f.fallback.Load())
+	}
+}
+func TestSessionFallbackHonorsProxy(t *testing.T) {
+	f := newSessionFixture(t)
+	var hits, calls atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Method != "CONNECT" {
+			t.Errorf("method %s", r.Method)
+		}
+		http.Error(w, "proxy refused", 502)
+	}))
+	defer proxy.Close()
+	u, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.base.Proxy = func(*http.Request) (*url.URL, error) { calls.Add(1); return u, nil }
+	f.base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != u.Host {
+			return nil, fmt.Errorf("unexpected direct dial %s", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	err = sessionPost(t.Context(), f.client(t, t.Context()), "example.com")
+	if err == nil || calls.Load() != 1 || hits.Load() != 1 {
+		t.Fatalf("err=%v proxy lookups=%d CONNECTs=%d", err, calls.Load(), hits.Load())
+	}
+}

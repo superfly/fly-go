@@ -22,6 +22,11 @@ type CLISession struct {
 
 // StartCLISession starts a session with the platform via web
 func StartCLISession(sessionName string, args map[string]any) (CLISession, error) {
+	return StartCLISessionContext(context.Background(), sessionName, args)
+}
+
+// StartCLISessionContext creates a CLI session using the caller’s context.
+func StartCLISessionContext(ctx context.Context, sessionName string, args map[string]any) (CLISession, error) {
 	var result CLISession
 
 	if args == nil {
@@ -36,7 +41,12 @@ func StartCLISession(sessionName string, args map[string]any) (CLISession, error
 
 	url := fmt.Sprintf("%s/api/v1/cli_sessions", baseURL)
 
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(postData))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(postData))
+	if err != nil {
+		return result, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := doSessionRequest(req)
 	if err != nil {
 		return result, err
 	}
@@ -74,7 +84,7 @@ func RedeemCLISessionToken(ctx context.Context, id, code, codeVerifier string) (
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	res, err := http.DefaultClient.Do(req)
+	res, err := doSessionRequest(req)
 	if err != nil {
 		return result, err
 	}
@@ -110,7 +120,7 @@ func GetCLISessionState(ctx context.Context, id string) (CLISession, error) {
 		return value, err
 	}
 
-	res, err := http.DefaultClient.Do(req)
+	res, err := doSessionRequest(req)
 	if err != nil {
 		return value, err
 	}
