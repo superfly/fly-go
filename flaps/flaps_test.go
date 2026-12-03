@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/superfly/client-signals/go"
+	fly "github.com/superfly/fly-go"
 	"github.com/superfly/fly-go/internal/errno"
 	"golang.org/x/net/http2"
 )
@@ -570,6 +571,34 @@ func TestPeerInternalResetAttemptLimits(t *testing.T) {
 			err = client._sendRequest(t.Context(), tc.method, "/apps/probe", nil, nil, nil)
 			if !isPeerInternalReset(err) || calls.Load() != tc.attempts {
 				t.Fatalf("%s: attempts=%d, error=%v", tc.method, calls.Load(), err)
+			}
+		})
+	}
+}
+
+func TestExecDoesNotRepeatCommandAfterGatewayFailure(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					w.WriteHeader(status)
+					fmt.Fprint(w, `{"error":"gateway failed after dispatch"}`)
+					return
+				}
+				fmt.Fprint(w, `{"exit_code":0}`)
+			}))
+			defer server.Close()
+			t.Setenv("FLY_FLAPS_BASE_URL", server.URL)
+			ctx := context.Background()
+			c, err := NewWithOptions(ctx, NewClientOpts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.Exec(ctx, "app", "machine", &fly.MachineExecRequest{Cmd: "test"})
+			var apiErr *FlapsError
+			if !errors.As(err, &apiErr) || apiErr.ResponseStatusCode != status || calls.Load() != 1 {
+				t.Fatalf("Exec returned %v after %d requests, want HTTP %d after one request", err, calls.Load(), status)
 			}
 		})
 	}
