@@ -345,6 +345,8 @@ func (f *Client) Exec(ctx context.Context, appName, machineID string, in *fly.Ma
 	endpoint := fmt.Sprintf("/%s/exec", machineID)
 
 	out := new(fly.MachineExecResponse)
+	// A gateway failure can arrive after the guest has run the command.
+	ctx = fly.WithoutHTTPRetries(ctx)
 	ctx = contextWithAction(ctx, machineExec)
 	ctx = contextWithMachineID(ctx, machineID)
 
