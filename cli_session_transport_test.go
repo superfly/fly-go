@@ -34,7 +34,10 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.posts.Add(1)
 		io.Copy(io.Discard, r.Body)
-		w.WriteHeader(http.StatusCreated)
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli_sessions" {
+			w.WriteHeader(http.StatusCreated)
+		}
+		fmt.Fprint(w, `{"id":"test"}`)
 	}))
 	t.Cleanup(server.Close)
 	roots := x509.NewCertPool()
@@ -111,6 +114,32 @@ func TestSessionFallbackReusesIPv4(t *testing.T) {
 	}
 }
 
+func TestCLISessionOptIn(t *testing.T) {
+	f := newSessionFixture(t)
+	previousClient, previousURL := http.DefaultClient, baseURL
+	http.DefaultClient = &http.Client{Transport: f.base, Timeout: time.Second}
+	baseURL = "https://example.com"
+	t.Cleanup(func() { http.DefaultClient = previousClient; baseURL = previousURL })
+	f.eofAfterClientHello(t, func() { f.ipv6.Close() })
+	ctx, closeClient := WithCLISessionClient(t.Context())
+	defer closeClient()
+	created, err := StartCLISessionContext(ctx, "test", nil)
+	if err != nil || created.ID != "test" {
+		t.Fatalf("create: %+v, %v", created, err)
+	}
+	polled, err := GetCLISessionState(ctx, created.ID)
+	if err != nil || polled.ID != "test" {
+		t.Fatalf("poll: %+v, %v", polled, err)
+	}
+	redeemed, err := RedeemCLISessionToken(ctx, created.ID, "code", "verifier")
+	if err != nil || redeemed.ID != "test" {
+		t.Fatalf("redeem: %+v, %v", redeemed, err)
+	}
+	if f.fallback.Load() != 1 {
+		t.Fatalf("IPv4 dials=%d, want 1", f.fallback.Load())
+	}
+}
+
 func TestSessionFallbackVerifiesCertificate(t *testing.T) {
 	for _, tc := range []struct {
 		name, host string
@@ -124,21 +153,40 @@ func TestSessionFallbackVerifiesCertificate(t *testing.T) {
 			f.eofAfterClientHello(t, nil)
 			err := sessionPost(t.Context(), f.client(t, t.Context()), tc.host)
 			var verify *tls.CertificateVerificationError
-			if !errors.As(err, &verify) || f.posts.Load() != 0 || f.fallback.Load() != 1 {
+			if !errors.As(err, &verify) || !strings.Contains(err.Error(), "IPv6 TLS handshake: EOF") || f.posts.Load() != 0 || f.fallback.Load() != 1 {
 				t.Fatalf("err=%v posts=%d IPv4 dials=%d", err, f.posts.Load(), f.fallback.Load())
 			}
 		})
 	}
 }
 
+type cancelOnCloseConn struct {
+	net.Conn
+	cancel context.CancelFunc
+}
+
+func (c cancelOnCloseConn) Close() error { c.cancel(); return c.Conn.Close() }
+
 func TestSessionFallbackCanceled(t *testing.T) {
 	f := newSessionFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	f.eofAfterClientHello(t, cancel)
-	err := sessionPost(ctx, f.client(t, ctx), "example.com")
-	if !errors.Is(err, context.Canceled) || f.fallback.Load() != 0 {
-		t.Fatalf("err=%v IPv4 dials=%d", err, f.fallback.Load())
+	dial := f.base.DialContext
+	f.base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+
+		return cancelOnCloseConn{c, cancel}, nil
+	}
+	f.eofAfterClientHello(t, nil)
+	tr := newSessionTransport(ctx, f.base)
+	defer tr.close()
+	// Cancel when the failed IPv6 connection closes, before the fallback decision.
+	_, err := tr.direct.DialTLSContext(t.Context(), "tcp", "example.com:443")
+	if !errors.Is(err, io.EOF) || ctx.Err() != context.Canceled || f.fallback.Load() != 0 {
+		t.Fatalf("err=%v context=%v IPv4 dials=%d", err, ctx.Err(), f.fallback.Load())
 	}
 }
 

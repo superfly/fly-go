@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -72,7 +73,12 @@ func newSessionTransport(ctx context.Context, base *http.Transport) *sessionTran
 		defer cancel()
 		conn, v6, err := sessionHandshake(dialCtx, direct, network, addr, host)
 		if v6 && errors.Is(err, io.EOF) && net.ParseIP(host) == nil && ctx.Err() == nil && dialCtx.Err() == nil {
-			conn, _, err = sessionHandshake(dialCtx, direct, "tcp4", addr, host)
+			conn, _, fallbackErr := sessionHandshake(dialCtx, direct, "tcp4", addr, host)
+			if fallbackErr != nil {
+				return nil, fmt.Errorf("IPv6 TLS handshake: %v; IPv4 fallback: %w", err, fallbackErr)
+			}
+
+			return conn, nil
 		}
 
 		return conn, err
