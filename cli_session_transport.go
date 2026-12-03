@@ -25,7 +25,7 @@ func WithCLISessionClient(ctx context.Context) (context.Context, func()) {
 		base = http.DefaultTransport
 	}
 	tr, ok := base.(*http.Transport)
-	if !ok || tr.DialContext == nil || tr.DialTLSContext != nil || tr.DialTLS != nil { //nolint:staticcheck // Preserve legacy custom TLS dialers.
+	if !ok || tr.DialTLSContext != nil || tr.DialTLS != nil { //nolint:staticcheck // Preserve legacy custom TLS dialers.
 		return ctx, func() {}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -116,7 +116,19 @@ func (s *sessionTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 func sessionHandshake(dialCtx context.Context, direct *http.Transport, network, addr, host string) (net.Conn, bool, error) {
-	raw, err := direct.DialContext(dialCtx, network, addr)
+	var raw net.Conn
+	var err error
+	switch {
+	case direct.DialContext != nil:
+		raw, err = direct.DialContext(dialCtx, network, addr)
+	case direct.Dial != nil: //nolint:staticcheck // Match net/http when only the legacy hook is set.
+		raw, err = direct.Dial(network, addr) //nolint:staticcheck // Preserve the caller's dialer.
+	default:
+		raw, err = (&net.Dialer{}).DialContext(dialCtx, network, addr)
+	}
+	if raw == nil && err == nil {
+		err = errors.New("CLI session dialer returned a nil connection")
+	}
 	if err != nil {
 		return nil, false, err
 	}

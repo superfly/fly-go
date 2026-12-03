@@ -261,3 +261,44 @@ func TestSessionFallbackHonorsProxy(t *testing.T) {
 		t.Fatalf("err=%v proxy lookups=%d CONNECTs=%d", err, calls.Load(), hits.Load())
 	}
 }
+
+func TestCLISessionWithoutDialContext(t *testing.T) {
+	old := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = old })
+	t.Run("built-in dialer", func(t *testing.T) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+		defer server.Close()
+		http.DefaultClient = &http.Client{Transport: &http.Transport{TLSClientConfig: server.Client().Transport.(*http.Transport).TLSClientConfig}, Timeout: time.Second}
+		ctx, closeClient := WithCLISessionClient(t.Context())
+		defer closeClient()
+		client := CLISessionClient(ctx)
+		if client == nil {
+			t.Fatal("login did not opt in")
+		}
+		resp, err := client.Get(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	})
+	t.Run("legacy dialer", func(t *testing.T) {
+		f := newSessionFixture(t)
+		dial := f.base.DialContext
+		f.base.DialContext = nil
+		f.base.Dial = func(network, addr string) (net.Conn, error) { return dial(t.Context(), network, addr) } //nolint:staticcheck // Exercise a caller that supplies only the legacy hook.
+		http.DefaultClient = &http.Client{Transport: f.base, Timeout: time.Second}
+		ctx, closeClient := WithCLISessionClient(t.Context())
+		defer closeClient()
+		client := CLISessionClient(ctx)
+		if client == nil {
+			t.Fatal("login did not opt in")
+		}
+		f.eofAfterClientHello(t, nil)
+		if err := sessionPost(ctx, client, "example.com"); err != nil {
+			t.Fatal(err)
+		}
+		if f.fallback.Load() != 1 || f.posts.Load() != 1 {
+			t.Fatalf("IPv4 dials=%d posts=%d", f.fallback.Load(), f.posts.Load())
+		}
+	})
+}
