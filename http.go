@@ -25,6 +25,7 @@ func NewHTTPClient(logger Logger, transport http.RoundTripper) (*http.Client, er
 			rehttp.RetryAny(
 				rehttp.RetryTemporaryErr(),
 				rehttp.RetryStatuses(502, 503),
+				retryIssueSSHCertificateServerError,
 			),
 		),
 		rehttp.ExpJitterDelay(100*time.Millisecond, 1*time.Second),
@@ -42,6 +43,12 @@ func NewHTTPClient(logger Logger, transport http.RoundTripper) (*http.Client, er
 	return &http.Client{
 		Transport: retryTransport,
 	}, nil
+}
+
+func retryIssueSSHCertificateServerError(attempt rehttp.Attempt) bool {
+	return attempt.Response != nil &&
+		attempt.Response.StatusCode == http.StatusInternalServerError &&
+		actionFromCtx(attempt.Request.Context()) == "issue_ssh_certificates"
 }
 
 type LoggingTransport struct {
