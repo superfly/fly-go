@@ -272,19 +272,22 @@ func (f *Client) do(ctx context.Context, method, endpoint string, in interface{}
 }
 
 func (f *Client) urlFromBaseUrl(pathAndQueryString string) (*url.URL, error) {
-	newUrl := *f.baseUrl // this does a copy: https://github.com/golang/go/issues/38351#issue-597797864
-	newPath, err := url.Parse(pathAndQueryString)
+	endpoint, err := url.Parse(pathAndQueryString)
 	if err != nil {
 		return nil, fmt.Errorf("failed parsing flaps path '%s' with error: %w", pathAndQueryString, err)
 	}
 
-	return newUrl.ResolveReference(&url.URL{
-		Path:     newPath.Path,
-		RawPath:  newPath.RawPath,
-		RawQuery: newPath.RawQuery,
-	}), nil
+	return &url.URL{
+		Scheme:   f.baseUrl.Scheme,
+		Host:     f.baseUrl.Host,
+		User:     f.baseUrl.User,
+		Path:     endpoint.Path,
+		RawPath:  endpoint.RawPath,
+		RawQuery: endpoint.RawQuery,
+	}, nil
 }
 
+// NewRequest builds a request for an already escaped API path, including any query string.
 func (f *Client) NewRequest(ctx context.Context, method, path string, in interface{}, headers map[string][]string) (*http.Request, error) {
 	var body io.Reader
 

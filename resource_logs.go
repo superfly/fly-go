@@ -28,7 +28,7 @@ func (c *Client) GetAppLogs(ctx context.Context, appName, token, region, instanc
 		data.Set("region", region)
 	}
 
-	url := fmt.Sprintf("%s/api/v1/apps/%s/logs?%s", baseURL, appName, data.Encode())
+	url := fmt.Sprintf("%s/api/v1/apps/%s/logs?%s", baseURL, url.PathEscape(appName), data.Encode())
 
 	ctx = WithAuthorizationHeader(ctx, c.tokens.BubblegumHeader())
 

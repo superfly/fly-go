@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 )
 
 type CLISession struct {
@@ -77,7 +78,7 @@ func RedeemCLISessionToken(ctx context.Context, id, code, codeVerifier string) (
 		return result, fmt.Errorf("marshal CLI session redemption request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/api/v1/cli_sessions/%s/redeem", baseURL, id)
+	url := fmt.Sprintf("%s/api/v1/cli_sessions/%s/redeem", baseURL, url.PathEscape(id))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(postData))
 	if err != nil {
 		return result, err
@@ -114,7 +115,7 @@ func RedeemCLISessionToken(ctx context.Context, id, code, codeVerifier string) (
 func GetCLISessionState(ctx context.Context, id string) (CLISession, error) {
 	var value CLISession
 
-	url := fmt.Sprintf("%s/api/v1/cli_sessions/%s", baseURL, id)
+	url := fmt.Sprintf("%s/api/v1/cli_sessions/%s", baseURL, url.PathEscape(id))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return value, err

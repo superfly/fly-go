@@ -135,3 +135,15 @@ func TestCreateVolumePreferredHostFeaturesMatched(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateVolumeSnapshotEscapesPathParameters(t *testing.T) {
+	recorder := &roundTripRecorder{}
+	client := newTestClient(t, recorder)
+	if err := client.CreateVolumeSnapshot(context.Background(), "app/name", "id?#%2F"); err != nil {
+		t.Fatalf("CreateVolumeSnapshot() error = %v", err)
+	}
+	const wantURI = "/v1/apps/app%2Fname/volumes/id%3F%23%252F/snapshots"
+	if recorder.req.Method != http.MethodPost || recorder.req.URL.RequestURI() != wantURI {
+		t.Errorf("request = %s %s, want POST %s", recorder.req.Method, recorder.req.URL.RequestURI(), wantURI)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 
 	fly "github.com/superfly/fly-go"
@@ -12,7 +13,7 @@ import (
 var destroyedVolumeStates = []string{"scheduling_destroy", "fork_cleanup", "waiting_for_detach", "pending_destroy", "destroying"}
 
 func (f *Client) sendRequestVolumes(ctx context.Context, appName, method, endpoint string, in, out interface{}, headers map[string][]string) error {
-	endpoint = fmt.Sprintf("/apps/%s/volumes%s", appName, endpoint)
+	endpoint = fmt.Sprintf("/apps/%s/volumes%s", url.PathEscape(appName), endpoint)
 	return f._sendRequest(ctx, method, endpoint, in, out, headers)
 }
 
@@ -58,7 +59,7 @@ func (f *Client) CreateVolume(ctx context.Context, appName string, req fly.Creat
 }
 
 func (f *Client) UpdateVolume(ctx context.Context, appName, volumeId string, req fly.UpdateVolumeRequest) (*fly.Volume, error) {
-	updateVolumeEndpoint := fmt.Sprintf("/%s", volumeId)
+	updateVolumeEndpoint := fmt.Sprintf("/%s", url.PathEscape(volumeId))
 
 	out := new(fly.Volume)
 	ctx = contextWithAction(ctx, volumetUpdate)
@@ -72,7 +73,7 @@ func (f *Client) UpdateVolume(ctx context.Context, appName, volumeId string, req
 }
 
 func (f *Client) GetVolume(ctx context.Context, appName, volumeId string) (*fly.Volume, error) {
-	getVolumeEndpoint := fmt.Sprintf("/%s", volumeId)
+	getVolumeEndpoint := fmt.Sprintf("/%s", url.PathEscape(volumeId))
 
 	out := new(fly.Volume)
 	ctx = contextWithAction(ctx, volumeGet)
@@ -86,7 +87,7 @@ func (f *Client) GetVolume(ctx context.Context, appName, volumeId string) (*fly.
 }
 
 func (f *Client) GetVolumeSnapshots(ctx context.Context, appName, volumeId string) ([]fly.VolumeSnapshot, error) {
-	getVolumeSnapshotsEndpoint := fmt.Sprintf("/%s/snapshots", volumeId)
+	getVolumeSnapshotsEndpoint := fmt.Sprintf("/%s/snapshots", url.PathEscape(volumeId))
 
 	out := make([]fly.VolumeSnapshot, 0)
 	ctx = contextWithAction(ctx, volumeSnapshotList)
@@ -103,7 +104,7 @@ func (f *Client) CreateVolumeSnapshot(ctx context.Context, appName, volumeId str
 	ctx = contextWithAction(ctx, volumeSnapshotCreate)
 
 	err := f.sendRequestVolumes(
-		ctx, appName, http.MethodPost, fmt.Sprintf("/%s/snapshots", volumeId),
+		ctx, appName, http.MethodPost, fmt.Sprintf("/%s/snapshots", url.PathEscape(volumeId)),
 		nil, nil, nil,
 	)
 	if err != nil {
@@ -123,7 +124,7 @@ type ExtendVolumeResponse struct {
 }
 
 func (f *Client) ExtendVolume(ctx context.Context, appName, volumeId string, size_gb int) (*fly.Volume, bool, error) {
-	extendVolumeEndpoint := fmt.Sprintf("/%s/extend", volumeId)
+	extendVolumeEndpoint := fmt.Sprintf("/%s/extend", url.PathEscape(volumeId))
 
 	req := ExtendVolumeRequest{
 		SizeGB: size_gb,
@@ -141,7 +142,7 @@ func (f *Client) ExtendVolume(ctx context.Context, appName, volumeId string, siz
 }
 
 func (f *Client) DeleteVolume(ctx context.Context, appName, volumeId string) (*fly.Volume, error) {
-	destroyVolumeEndpoint := fmt.Sprintf("/%s", volumeId)
+	destroyVolumeEndpoint := fmt.Sprintf("/%s", url.PathEscape(volumeId))
 
 	out := new(fly.Volume)
 	ctx = contextWithAction(ctx, volumeDelete)

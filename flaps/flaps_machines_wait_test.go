@@ -155,3 +155,15 @@ func TestWaitStatesNoCommaSplitting(t *testing.T) {
 		t.Fatalf("state = %v, want %v", states, []string{"started,stopped"})
 	}
 }
+
+func TestWaitEscapesRequestParameters(t *testing.T) {
+	recorder := &roundTripRecorder{}
+	client := newTestClient(t, recorder)
+	if err := client.Wait(context.Background(), "app/name", "id?#%2F", WithWaitVersion("v&1")); err != nil {
+		t.Fatalf("Wait() error = %v", err)
+	}
+	const wantURI = "/v1/apps/app%2Fname/machines/id%3F%23%252F/wait?state=started&timeout=60&version=v%261"
+	if recorder.req.Method != http.MethodGet || recorder.req.URL.RequestURI() != wantURI {
+		t.Errorf("request = %s %s, want GET %s", recorder.req.Method, recorder.req.URL.RequestURI(), wantURI)
+	}
+}
