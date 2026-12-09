@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -16,7 +17,7 @@ import (
 var NonceHeader = "fly-machine-lease-nonce"
 
 func (f *Client) sendRequestMachines(ctx context.Context, appName, method, endpoint string, in, out interface{}, headers map[string][]string) error {
-	endpoint = fmt.Sprintf("/apps/%s/machines%s", appName, endpoint)
+	endpoint = fmt.Sprintf("/apps/%s/machines%s", url.PathEscape(appName), endpoint)
 	return f._sendRequest(ctx, method, endpoint, in, out, headers)
 }
 
@@ -40,7 +41,7 @@ func (f *Client) Update(ctx context.Context, appName string, builder fly.LaunchM
 	ctx = contextWithAction(ctx, machineUpdate)
 	ctx = contextWithMachineID(ctx, builder.ID)
 
-	endpoint := fmt.Sprintf("/%s", builder.ID)
+	endpoint := fmt.Sprintf("/%s", url.PathEscape(builder.ID))
 	out = new(fly.Machine)
 	if err := f.sendRequestMachines(ctx, appName, http.MethodPost, endpoint, builder, out, headers); err != nil {
 		return nil, fmt.Errorf("failed to update VM %s: %w", builder.ID, err)
@@ -51,7 +52,7 @@ func (f *Client) Update(ctx context.Context, appName string, builder fly.LaunchM
 }
 
 func (f *Client) Start(ctx context.Context, appName, machineID string, nonce string) (out *fly.MachineStartResponse, err error) {
-	startEndpoint := fmt.Sprintf("/%s/start", machineID)
+	startEndpoint := fmt.Sprintf("/%s/start", url.PathEscape(machineID))
 
 	headers := make(map[string][]string)
 	if nonce != "" {
@@ -71,7 +72,7 @@ func (f *Client) Start(ctx context.Context, appName, machineID string, nonce str
 }
 
 func (f *Client) Stop(ctx context.Context, appName string, in fly.StopMachineInput, nonce string) (err error) {
-	stopEndpoint := fmt.Sprintf("/%s/stop", in.ID)
+	stopEndpoint := fmt.Sprintf("/%s/stop", url.PathEscape(in.ID))
 
 	headers := make(map[string][]string)
 	if nonce != "" {
@@ -94,16 +95,17 @@ func (f *Client) Restart(ctx context.Context, appName string, in fly.RestartMach
 		headers[NonceHeader] = []string{nonce}
 	}
 
-	restartEndpoint := fmt.Sprintf("/%s/restart?force_stop=%t", in.ID, in.ForceStop)
+	query := url.Values{"force_stop": {strconv.FormatBool(in.ForceStop)}}
 
 	if in.Timeout != 0 {
-		restartEndpoint += fmt.Sprintf("&timeout=%s", in.Timeout)
+		query.Set("timeout", in.Timeout.String())
 	}
 
 	if in.Signal != "" {
-		restartEndpoint += fmt.Sprintf("&signal=%s", in.Signal)
+		query.Set("signal", in.Signal)
 	}
 
+	restartEndpoint := fmt.Sprintf("/%s/restart?%s", url.PathEscape(in.ID), query.Encode())
 	ctx = contextWithAction(ctx, machineRestart)
 	ctx = contextWithMachineID(ctx, in.ID)
 
@@ -118,7 +120,7 @@ func (f *Client) Get(ctx context.Context, appName, machineID string) (*fly.Machi
 	getEndpoint := ""
 
 	if machineID != "" {
-		getEndpoint = fmt.Sprintf("/%s", machineID)
+		getEndpoint = fmt.Sprintf("/%s", url.PathEscape(machineID))
 	}
 
 	out := new(fly.Machine)
@@ -147,17 +149,23 @@ func (f *Client) GetMany(ctx context.Context, appName string, machineIDs []strin
 	return machines, nil
 }
 
-func (f *Client) List(ctx context.Context, appName, state string) ([]*fly.Machine, error) {
-	getEndpoint := ""
+// List returns Machines for appName. filters is a URL-encoded query string,
+// such as the result of url.Values.Encode, or an empty string.
+func (f *Client) List(ctx context.Context, appName, filters string) ([]*fly.Machine, error) {
+	query, err := url.ParseQuery(filters)
+	if err != nil {
+		return nil, fmt.Errorf("invalid machine list filters: %w", err)
+	}
 
-	if state != "" {
-		getEndpoint = fmt.Sprintf("?%s", state)
+	endpoint := ""
+	if len(query) > 0 {
+		endpoint = "?" + query.Encode()
 	}
 
 	out := make([]*fly.Machine, 0)
 	ctx = contextWithAction(ctx, machineList)
 
-	err := f.sendRequestMachines(ctx, appName, http.MethodGet, getEndpoint, nil, &out, nil)
+	err = f.sendRequestMachines(ctx, appName, http.MethodGet, endpoint, nil, &out, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list VMs: %w", err)
 	}
@@ -237,7 +245,7 @@ func (f *Client) Destroy(ctx context.Context, appName string, input fly.RemoveMa
 		headers[NonceHeader] = []string{nonce}
 	}
 
-	destroyEndpoint := fmt.Sprintf("/%s?kill=%t", input.ID, input.Kill)
+	destroyEndpoint := fmt.Sprintf("/%s?kill=%t", url.PathEscape(input.ID), input.Kill)
 	ctx = contextWithAction(ctx, machineDestroy)
 	ctx = contextWithMachineID(ctx, input.ID)
 
@@ -255,7 +263,7 @@ func (f *Client) Kill(ctx context.Context, appName, machineID string) (err error
 	ctx = contextWithAction(ctx, machineKill)
 	ctx = contextWithMachineID(ctx, machineID)
 
-	err = f.sendRequestMachines(ctx, appName, http.MethodPost, fmt.Sprintf("/%s/signal", machineID), in, nil, nil)
+	err = f.sendRequestMachines(ctx, appName, http.MethodPost, fmt.Sprintf("/%s/signal", url.PathEscape(machineID)), in, nil, nil)
 	if err != nil {
 		return fmt.Errorf("failed to kill VM %s: %w", machineID, err)
 	}
@@ -264,7 +272,7 @@ func (f *Client) Kill(ctx context.Context, appName, machineID string) (err error
 }
 
 func (f *Client) FindLease(ctx context.Context, appName, machineID string) (*fly.MachineLease, error) {
-	endpoint := fmt.Sprintf("/%s/lease", machineID)
+	endpoint := fmt.Sprintf("/%s/lease", url.PathEscape(machineID))
 
 	out := new(fly.MachineLease)
 	ctx = contextWithAction(ctx, machineFindLease)
@@ -279,7 +287,7 @@ func (f *Client) FindLease(ctx context.Context, appName, machineID string) (*fly
 }
 
 func (f *Client) AcquireLease(ctx context.Context, appName, machineID string, ttl *int) (*fly.MachineLease, error) {
-	endpoint := fmt.Sprintf("/%s/lease", machineID)
+	endpoint := fmt.Sprintf("/%s/lease", url.PathEscape(machineID))
 
 	if ttl != nil {
 		endpoint += fmt.Sprintf("?ttl=%d", *ttl)
@@ -308,7 +316,7 @@ func (f *Client) AcquireLease(ctx context.Context, appName, machineID string, tt
 }
 
 func (f *Client) RefreshLease(ctx context.Context, appName, machineID string, ttl *int, nonce string) (*fly.MachineLease, error) {
-	endpoint := fmt.Sprintf("/%s/lease", machineID)
+	endpoint := fmt.Sprintf("/%s/lease", url.PathEscape(machineID))
 	if ttl != nil {
 		endpoint += fmt.Sprintf("?ttl=%d", *ttl)
 	}
@@ -327,7 +335,7 @@ func (f *Client) RefreshLease(ctx context.Context, appName, machineID string, tt
 }
 
 func (f *Client) ReleaseLease(ctx context.Context, appName, machineID, nonce string) error {
-	endpoint := fmt.Sprintf("/%s/lease", machineID)
+	endpoint := fmt.Sprintf("/%s/lease", url.PathEscape(machineID))
 
 	headers := make(map[string][]string)
 
@@ -342,7 +350,7 @@ func (f *Client) ReleaseLease(ctx context.Context, appName, machineID, nonce str
 }
 
 func (f *Client) Exec(ctx context.Context, appName, machineID string, in *fly.MachineExecRequest) (*fly.MachineExecResponse, error) {
-	endpoint := fmt.Sprintf("/%s/exec", machineID)
+	endpoint := fmt.Sprintf("/%s/exec", url.PathEscape(machineID))
 
 	out := new(fly.MachineExecResponse)
 	// A gateway failure can arrive after the guest has run the command.
@@ -359,7 +367,7 @@ func (f *Client) Exec(ctx context.Context, appName, machineID string, in *fly.Ma
 }
 
 func (f *Client) GetProcesses(ctx context.Context, appName, machineID string) (fly.MachinePsResponse, error) {
-	endpoint := fmt.Sprintf("/%s/ps", machineID)
+	endpoint := fmt.Sprintf("/%s/ps", url.PathEscape(machineID))
 
 	var out fly.MachinePsResponse
 	ctx = contextWithAction(ctx, machinePs)
@@ -382,7 +390,7 @@ func (f *Client) Cordon(ctx context.Context, appName, machineID string, nonce st
 	ctx = contextWithAction(ctx, machineCordon)
 	ctx = contextWithMachineID(ctx, machineID)
 
-	if err := f.sendRequestMachines(ctx, appName, http.MethodPost, fmt.Sprintf("/%s/cordon", machineID), nil, nil, headers); err != nil {
+	if err := f.sendRequestMachines(ctx, appName, http.MethodPost, fmt.Sprintf("/%s/cordon", url.PathEscape(machineID)), nil, nil, headers); err != nil {
 		return fmt.Errorf("failed to cordon VM: %w", err)
 	}
 
@@ -398,7 +406,7 @@ func (f *Client) Uncordon(ctx context.Context, appName, machineID string, nonce 
 	ctx = contextWithAction(ctx, machineUncordon)
 	ctx = contextWithMachineID(ctx, machineID)
 
-	if err := f.sendRequestMachines(ctx, appName, http.MethodPost, fmt.Sprintf("/%s/uncordon", machineID), nil, nil, headers); err != nil {
+	if err := f.sendRequestMachines(ctx, appName, http.MethodPost, fmt.Sprintf("/%s/uncordon", url.PathEscape(machineID)), nil, nil, headers); err != nil {
 		return fmt.Errorf("failed to uncordon VM: %w", err)
 	}
 
@@ -406,7 +414,7 @@ func (f *Client) Uncordon(ctx context.Context, appName, machineID string, nonce 
 }
 
 func (f *Client) SetMetadata(ctx context.Context, appName, machineID, key, value string) error {
-	endpoint := fmt.Sprintf("/%s/metadata/%s", machineID, url.PathEscape(key))
+	endpoint := fmt.Sprintf("/%s/metadata/%s", url.PathEscape(machineID), url.PathEscape(key))
 
 	ctx = contextWithAction(ctx, metadataSet)
 	ctx = contextWithMachineID(ctx, machineID)
@@ -423,7 +431,7 @@ func (f *Client) SetMetadata(ctx context.Context, appName, machineID, key, value
 }
 
 func (f *Client) GetMetadata(ctx context.Context, appName, machineID string) (map[string]string, error) {
-	endpoint := fmt.Sprintf("/%s/metadata", machineID)
+	endpoint := fmt.Sprintf("/%s/metadata", url.PathEscape(machineID))
 
 	ctx = contextWithAction(ctx, metadataGet)
 	ctx = contextWithMachineID(ctx, machineID)
@@ -440,7 +448,7 @@ func (f *Client) GetMetadata(ctx context.Context, appName, machineID string) (ma
 func (f *Client) DeleteMetadata(ctx context.Context, appName, machineID, key string) error {
 	ctx = contextWithAction(ctx, metadataDel)
 	ctx = contextWithMachineID(ctx, machineID)
-	endpoint := fmt.Sprintf("/%s/metadata/%s", machineID, url.PathEscape(key))
+	endpoint := fmt.Sprintf("/%s/metadata/%s", url.PathEscape(machineID), url.PathEscape(key))
 
 	err := f.sendRequestMachines(ctx, appName, http.MethodDelete, endpoint, nil, nil, nil)
 	if err != nil {
@@ -451,7 +459,7 @@ func (f *Client) DeleteMetadata(ctx context.Context, appName, machineID, key str
 }
 
 func (f *Client) Suspend(ctx context.Context, appName, machineID, nonce string) error {
-	suspendEndpoint := fmt.Sprintf("/%s/suspend", machineID)
+	suspendEndpoint := fmt.Sprintf("/%s/suspend", url.PathEscape(machineID))
 
 	headers := make(map[string][]string)
 	if nonce != "" {

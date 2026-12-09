@@ -129,7 +129,7 @@ func (f *Client) AssignIP(ctx context.Context, appName string, req AssignIPReque
 func (f *Client) DeleteIPAssignment(ctx context.Context, appName, ip string) (err error) {
 	ctx = contextWithAction(ctx, ipAssignmentDelete)
 
-	if err := f.sendRequestIpAssignments(ctx, appName, http.MethodDelete, fmt.Sprintf("/%s", ip), nil, nil, nil, nil); err != nil {
+	if err := f.sendRequestIpAssignments(ctx, appName, http.MethodDelete, fmt.Sprintf("/%s", url.PathEscape(ip)), nil, nil, nil, nil); err != nil {
 		return fmt.Errorf("failed to remove ip from app: %w", err)
 	}
 

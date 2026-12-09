@@ -35,6 +35,24 @@ func TestNewWithOptionsSetsCookieJar(t *testing.T) {
 	}
 }
 
+func TestNewRequestUsesBaseOriginAndPreservesEndpoint(t *testing.T) {
+	t.Setenv("FLY_FLAPS_BASE_URL", "https://example.test:8443/base?base=1#base")
+	ctx := context.Background()
+	client, err := NewWithOptions(ctx, NewClientOpts{})
+	if err != nil {
+		t.Fatalf("NewWithOptions() error = %v", err)
+	}
+
+	req, err := client.NewRequest(ctx, http.MethodGet, "/apps/a%2Fb/machines/../metadata/.?key=a%26b", nil, nil)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	const want = "https://example.test:8443/v1/apps/a%2Fb/machines/../metadata/.?key=a%26b"
+	if got := req.URL.String(); got != want {
+		t.Errorf("request URL = %q, want %q", got, want)
+	}
+}
+
 func TestNewWithOptions_UserAgentFallsBackToFlyGoVersion(t *testing.T) {
 	t.Setenv("FLY_FLAPS_BASE_URL", "http://example.com")
 
