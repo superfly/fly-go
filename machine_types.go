@@ -31,6 +31,7 @@ const (
 	MachineStateStopped                         = "stopped"
 	MachineStateSuspended                       = "suspended"
 	MachineStateCreated                         = "created"
+	MachineStateArchived                        = "archived"
 	DefaultVMSize                               = "shared-cpu-1x"
 	DefaultGPUVMSize                            = "performance-8x"
 )
