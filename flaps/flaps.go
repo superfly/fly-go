@@ -177,7 +177,8 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 	}
 
 	var policy backoff.BackOff = &backoff.StopBackOff{}
-	if method == http.MethodGet {
+	// The placements POST simulates placement without creating Machines.
+	if method == http.MethodGet || (method == http.MethodPost && endpoint == "/platform/placements") {
 		b := backoff.NewExponentialBackOff()
 		b.InitialInterval = 100 * time.Millisecond
 		b.MaxInterval = 500 * time.Millisecond

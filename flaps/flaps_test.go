@@ -621,3 +621,29 @@ func TestExecDoesNotRepeatCommandAfterGatewayFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestGetPlacementsRecoversFromPeerReset(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request GetPlacementsRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Org != "example" || request.Region != "lax" || request.Count != 2 {
+			t.Errorf("invalid placement request: %+v, %v", request, err)
+		}
+		if calls.Add(1) == 1 {
+			panic(http.ErrAbortHandler)
+		}
+		fmt.Fprint(w, `{"Regions":[{"Region":"lax","Count":2}]}`)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	t.Setenv("FLY_FLAPS_BASE_URL", server.URL)
+	client, err := NewWithOptions(t.Context(), NewClientOpts{Transport: server.Client().Transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.GetPlacements(t.Context(), &GetPlacementsRequest{Org: "example", Region: "lax", Count: 2})
+	if err != nil || len(got) != 1 || got[0].Region != "lax" || got[0].Count != 2 || calls.Load() != 2 {
+		t.Fatalf("placements=%v attempts=%d err=%v", got, calls.Load(), err)
+	}
+}
