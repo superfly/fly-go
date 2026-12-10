@@ -166,8 +166,6 @@ mutation($input: DeleteDelegatedWireGuardTokenInput!) {
 		input["token"] = *token
 	}
 
-	fmt.Printf("%+v\n", input)
-
 	req := c.NewRequest(query)
 	req.Var("input", input)
 	ctx = ctxWithAction(ctx, "delete_deletegated_wg_token")
