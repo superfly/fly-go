@@ -157,3 +157,31 @@ func TestAcquireLeaseStopsOnClientError(t *testing.T) {
 		})
 	}
 }
+
+// A 301 with no Location header is handed back by net/http instead of being
+// followed, so it reaches AcquireLease the same way a 300 does.
+func TestAcquireLeaseStopsOnUnexpectedRedirect(t *testing.T) {
+	statuses := []int{
+		http.StatusMultipleChoices,
+		http.StatusMovedPermanently,
+	}
+	for _, status := range statuses {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			tripper := &scriptedTripper{steps: []step{
+				{statusCode: status, body: `{"error":"moved"}`},
+				{statusCode: http.StatusCreated, body: leaseCreated},
+			}}
+			client := newTestClient(t, tripper)
+
+			_, err := client.AcquireLease(t.Context(), "my-app", "m123", nil)
+
+			var ferr *FlapsError
+			if !errors.As(err, &ferr) || ferr.ResponseStatusCode != status {
+				t.Fatalf("AcquireLease() error = %v, want a FlapsError with status %d", err, status)
+			}
+			if got := tripper.callCount(); got != 1 {
+				t.Fatalf("call count = %d, want 1", got)
+			}
+		})
+	}
+}
