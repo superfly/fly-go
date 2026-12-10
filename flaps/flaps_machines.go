@@ -299,14 +299,22 @@ func (f *Client) AcquireLease(ctx context.Context, appName, machineID string, tt
 
 	op := func() error {
 		err := f.sendRequestMachines(ctx, appName, http.MethodPost, endpoint, nil, out, nil)
-		if err != nil {
-			return fmt.Errorf("failed to get lease on VM %s: %w", machineID, err)
+		if err == nil {
+			return nil
 		}
-		if ferr, ok := err.(*FlapsError); ok && slices.Contains([]int{409}, ferr.ResponseStatusCode) {
-			return err
+		err = fmt.Errorf("failed to get lease on VM %s: %w", machineID, err)
+
+		// A 3xx that reaches us is one the HTTP client could not follow, and
+		// a 4xx won't change on a retry, apart from a held lease (409), a
+		// Machine that may not be visible yet (404), a timeout (408) or a
+		// rate limit (429).
+		var ferr *FlapsError
+		if errors.As(err, &ferr) && (ferr.ResponseStatusCode/100 == 3 || ferr.ResponseStatusCode/100 == 4) &&
+			!slices.Contains([]int{404, 408, 409, 429}, ferr.ResponseStatusCode) {
+			return backoff.Permanent(err)
 		}
 
-		return backoff.Permanent(err)
+		return err
 	}
 	if err := Retry(ctx, op); err != nil {
 		return nil, err
