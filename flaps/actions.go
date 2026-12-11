@@ -90,4 +90,7 @@ const (
 	managedPostgresAttachmentDelete
 	managedPostgresMaintenanceWindowGet
 	managedPostgresMaintenanceWindowUpdate
+	managedPostgresRoleList
+	managedPostgresRoleMemberList
+	managedPostgresUserDatabasesSet
 )
