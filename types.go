@@ -719,15 +719,17 @@ type DeleteCertificatePayload struct {
 type CreateCertificateRequest struct {
 	Hostname string `json:"hostname"`
 	// KeyTypes picks the key types of the hostname's Fly-managed certificates, such as
-	// "ecdsa-p384", at most one per certificate type (ECDSA, RSA). Types not listed use
-	// their default (ecdsa-p256, rsa-2048). Empty leaves the hostname's current choice.
+	// "ecdsa-p384", at most one per certificate type (ECDSA, RSA). Only the listed types get
+	// a certificate. Empty leaves the hostname's current choice, which defaults to
+	// ecdsa-p256 and rsa-2048.
 	KeyTypes []string `json:"key_types,omitempty"`
 }
 
 // UpdateCertificateRequest changes a hostname's settings.
 type UpdateCertificateRequest struct {
 	// KeyTypes as in CreateCertificateRequest. Nil or empty goes back to the defaults.
-	// Certificates of other key types are replaced right away.
+	// Certificates of other key types are replaced right away; a type left out isn't
+	// renewed, and its current certificate is served until it expires.
 	KeyTypes []string `json:"key_types"`
 }
 
@@ -803,8 +805,8 @@ type CertificateDetailResponse struct {
 	Status           string     `json:"status"`
 	DNSProvider      string     `json:"dns_provider,omitempty"`
 	RateLimitedUntil *time.Time `json:"rate_limited_until,omitempty"`
-	// KeyTypes the hostname's Fly-managed certificates use or will use, one per certificate
-	// type, defaults included.
+	// KeyTypes the hostname's Fly-managed certificates use or will use: the ones picked, or
+	// ecdsa-p256 and rsa-2048 when none were.
 	KeyTypes         []string              `json:"key_types,omitempty"`
 	Certificates     []CertificateDetail   `json:"certificates"`
 	Validation       CertificateValidation `json:"validation"`
