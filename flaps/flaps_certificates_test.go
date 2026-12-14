@@ -43,6 +43,7 @@ func newCertificateServer(t *testing.T, respBody string) (*Client, *[]certificat
 	if err != nil {
 		t.Fatalf("NewWithOptions: %v", err)
 	}
+
 	return client, &reqs
 }
 
