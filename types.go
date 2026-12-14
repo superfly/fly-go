@@ -718,6 +718,17 @@ type DeleteCertificatePayload struct {
 
 type CreateCertificateRequest struct {
 	Hostname string `json:"hostname"`
+	// KeyTypes picks the key types of the hostname's Fly-managed certificates, such as
+	// "ecdsa-p384", at most one per certificate type (ECDSA, RSA). Types not listed use
+	// their default (ecdsa-p256, rsa-2048). Empty leaves the hostname's current choice.
+	KeyTypes []string `json:"key_types,omitempty"`
+}
+
+// UpdateCertificateRequest changes a hostname's settings.
+type UpdateCertificateRequest struct {
+	// KeyTypes as in CreateCertificateRequest. Nil or empty goes back to the defaults.
+	// Certificates of other key types are replaced right away.
+	KeyTypes []string `json:"key_types"`
 }
 
 type ImportCertificateRequest struct {
@@ -744,6 +755,7 @@ type CertificateSummary struct {
 	AcmeRequested          bool      `json:"acme_requested"`
 	HasCustomCertificate   bool      `json:"has_custom_certificate"`
 	HasFlyCertificate      bool      `json:"has_fly_certificate"`
+	KeyTypes               []string  `json:"key_types,omitempty"`
 	CreatedAt              time.Time `json:"created_at"`
 	UpdatedAt              time.Time `json:"updated_at"`
 }
@@ -785,12 +797,15 @@ type DNSRecords struct {
 }
 
 type CertificateDetailResponse struct {
-	Hostname         string                `json:"hostname"`
-	Configured       bool                  `json:"configured"`
-	AcmeRequested    bool                  `json:"acme_requested"`
-	Status           string                `json:"status"`
-	DNSProvider      string                `json:"dns_provider,omitempty"`
-	RateLimitedUntil *time.Time            `json:"rate_limited_until,omitempty"`
+	Hostname         string     `json:"hostname"`
+	Configured       bool       `json:"configured"`
+	AcmeRequested    bool       `json:"acme_requested"`
+	Status           string     `json:"status"`
+	DNSProvider      string     `json:"dns_provider,omitempty"`
+	RateLimitedUntil *time.Time `json:"rate_limited_until,omitempty"`
+	// KeyTypes the hostname's Fly-managed certificates use or will use, one per certificate
+	// type, defaults included.
+	KeyTypes         []string              `json:"key_types,omitempty"`
 	Certificates     []CertificateDetail   `json:"certificates"`
 	Validation       CertificateValidation `json:"validation"`
 	DNSRequirements  DNSRequirements       `json:"dns_requirements"`
@@ -808,7 +823,9 @@ type CertificateDetail struct {
 }
 
 type IssuedCertInfo struct {
-	Type                 string    `json:"type"`
+	Type string `json:"type"`
+	// KeyType of this certificate's key, such as "ecdsa-p384". Empty if unknown.
+	KeyType              string    `json:"key_type,omitempty"`
 	ExpiresAt            time.Time `json:"expires_at"`
 	CertificateAuthority string    `json:"certificate_authority,omitempty"`
 }
