@@ -19,6 +19,7 @@ import (
 	"github.com/superfly/client-signals/go"
 	fly "github.com/superfly/fly-go"
 	"github.com/superfly/fly-go/internal/errno"
+	"github.com/superfly/fly-go/internal/httpretry"
 	"github.com/superfly/fly-go/internal/tracing"
 	"github.com/superfly/fly-go/tokens"
 	"github.com/superfly/macaroon"
@@ -169,7 +170,11 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 		} else {
 			retry = errors.Is(err, errno.ErrConnectionRefused) || errors.Is(err, errno.ErrConnectionReset) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || isPeerInternalReset(err)
 		}
-		if err != nil && !retry {
+		if retry {
+			// A fresh HTTP request resets rehttp's attempt index. Don't give
+			// a later dial another first-attempt DNS retry.
+			ctx = httpretry.WithFlapsRetry(ctx)
+		} else if err != nil {
 			return backoff.Permanent(err)
 		}
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PuerkitoBio/rehttp"
+	"github.com/superfly/fly-go/internal/httpretry"
 )
 
 const maxHTTPRetries = 3
@@ -65,7 +66,7 @@ func retryMissingAPIHost(a rehttp.Attempt) bool {
 		return false
 	}
 
-	return isMissingHostDial(a.Error, host)
+	return isMissingHostDial(a.Error, host) && !httpretry.IsFlapsRetry(req.Context())
 }
 
 // A proxy lookup, a read error or an error string alone is insufficient.
