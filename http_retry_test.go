@@ -100,7 +100,7 @@ func TestHTTPRetryDecisions(t *testing.T) {
 					check(attribute.Int("http.response.status_code", http.StatusOK))
 				}
 				for _, kv := range attrs.ToSlice() {
-					if v := kv.Value.Emit(); strings.Contains(v, "private") || strings.Contains(v, "192.0.2.1") {
+					if v := kv.Value.String(); strings.Contains(v, "private") || strings.Contains(v, "192.0.2.1") {
 						t.Errorf("sensitive attribute %v", kv)
 					}
 				}
@@ -122,7 +122,10 @@ func TestHTTPWrappedSocketTimeout(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	_, e = client.Do(req)
+	resp, e := client.Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
 	if !errors.Is(e, err) || inner.callCount() != 1 || len(span.events) != 1 {
 		t.Fatalf("err=%v calls=%d events=%d", e, inner.callCount(), len(span.events))
 	}

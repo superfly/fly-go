@@ -24,6 +24,7 @@ func traceHTTPRetries(retry rehttp.RetryFn, delay rehttp.DelayFn) (rehttp.RetryF
 		if a.Index > 0 || a.Error != nil || (a.Response != nil && a.Response.StatusCode >= 500) {
 			recordHTTPRetry(a, false, 0)
 		}
+
 		return false
 	}
 	backoff := func(a rehttp.Attempt) time.Duration {
@@ -31,6 +32,7 @@ func traceHTTPRetries(retry rehttp.RetryFn, delay rehttp.DelayFn) (rehttp.RetryF
 		recordHTTPRetry(a, true, d)
 		return d
 	}
+
 	return decide, backoff
 }
 
