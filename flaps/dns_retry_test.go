@@ -2,6 +2,7 @@ package flaps
 
 import (
 	"errors"
+	"io"
 	"net"
 	"testing"
 
@@ -29,6 +30,8 @@ func TestGetAppDNSRetry(t *testing.T) {
 		{"recovered", []step{{err: first}, {body: `{"name":"example"}`}}, false, nil},
 		{"persistent", []step{{err: first}, {err: second}}, false, second},
 		{"disabled", []step{{err: first}}, true, first},
+		{"Flaps retry", []step{{err: io.EOF}, {err: second}}, false, second},
+		{"temporary after Flaps retry", []step{{err: io.EOF}, {err: timeout}, {body: `{"name":"example"}`}}, false, nil},
 		{"already retried", []step{{err: timeout}, {err: second}}, false, second},
 		{"temporary failures", []step{{err: timeout}, {err: timeout}, {err: timeout}, {err: timeout}}, false, timeout},
 	} {

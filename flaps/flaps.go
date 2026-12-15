@@ -18,6 +18,7 @@ import (
 	"github.com/cenkalti/backoff/v4"
 	"github.com/superfly/client-signals/go"
 	fly "github.com/superfly/fly-go"
+	"github.com/superfly/fly-go/internal/httpretry"
 	"github.com/superfly/fly-go/internal/tracing"
 	"github.com/superfly/fly-go/tokens"
 	"github.com/superfly/macaroon"
@@ -179,6 +180,10 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 		if canRetry && span.IsRecording() {
 			observation = &attemptTrace{start: time.Now()}
 			attemptCtx = observation.withTrace(ctx)
+		}
+		// Each Flaps retry starts a new HTTP request with a fresh attempt index.
+		if attempts > 1 {
+			attemptCtx = httpretry.WithFlapsRetry(attemptCtx)
 		}
 		resp, err := f.do(attemptCtx, method, endpoint, in, headers) //nolint:bodyclose // consumeResponse closes it
 		sendErr = err
