@@ -10,14 +10,15 @@ import (
 	"github.com/PuerkitoBio/rehttp"
 )
 
+const maxHTTPRetries = 3
+
 func NewHTTPClient(logger Logger, transport http.RoundTripper) (*http.Client, error) {
-	retryTransport := rehttp.NewTransport(
-		transport,
+	retry, delay := traceHTTPRetries(
 		rehttp.RetryAll(
 			func(attempt rehttp.Attempt) bool {
 				return !retriesDisabled(attempt.Request.Context())
 			},
-			rehttp.RetryMaxRetries(3),
+			rehttp.RetryMaxRetries(maxHTTPRetries),
 			rehttp.RetryAny(
 				rehttp.RetryTemporaryErr(),
 				rehttp.RetryStatuses(502, 503),
@@ -27,6 +28,7 @@ func NewHTTPClient(logger Logger, transport http.RoundTripper) (*http.Client, er
 		rehttp.ExpJitterDelay(100*time.Millisecond, 1*time.Second),
 	)
 
+	retryTransport := rehttp.NewTransport(transport, retry, delay)
 	if logger != nil {
 		return &http.Client{
 			Transport: &LoggingTransport{
