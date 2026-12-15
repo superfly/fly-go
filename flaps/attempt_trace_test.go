@@ -1,12 +1,16 @@
 package flaps
 
 import (
+	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"testing"
+	"time"
 
+	fly "github.com/superfly/fly-go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -23,6 +27,16 @@ func TestGetAppAttemptTrace(t *testing.T) {
 	defer provider.Shutdown(t.Context())
 	defer otel.SetTracerProvider(previous)
 
+	dialer := net.Dialer{Deadline: time.Unix(1, 0)}
+	conn, timeout := dialer.DialContext(t.Context(), "tcp", "127.0.0.1:1")
+	if timeout == nil {
+		conn.Close()
+		t.Fatal("dial succeeded with an expired deadline")
+	}
+	if !errors.Is(timeout, context.DeadlineExceeded) {
+		t.Fatalf("expected dial deadline, got %v", timeout)
+	}
+
 	for _, tc := range []struct {
 		name    string
 		steps   []step
@@ -32,6 +46,7 @@ func TestGetAppAttemptTrace(t *testing.T) {
 	}{
 		{"recovered", []step{{err: io.EOF}, {body: "{}"}}, "recovered", "success", nil},
 		{"exhausted", []step{{err: io.EOF}, {err: io.EOF}, {err: io.EOF}}, "exhausted", "eof", io.EOF},
+		{"dial timeout", []step{{err: io.EOF}, {err: timeout}}, "stopped", "permanent_error", timeout},
 		{"truncated JSON", []step{{err: io.EOF}, {body: "{"}}, "stopped", "permanent_error", io.ErrUnexpectedEOF},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -47,7 +62,11 @@ func TestGetAppAttemptTrace(t *testing.T) {
 
 				return tripper.RoundTrip(req)
 			}))
-			_, err := client.GetApp(t.Context(), "example")
+			ctx := t.Context()
+			if tc.wantErr == timeout {
+				ctx = fly.WithoutHTTPRetries(ctx)
+			}
+			_, err := client.GetApp(ctx, "example")
 			if !errors.Is(err, tc.wantErr) || tripper.callCount() != len(tc.steps) {
 				t.Fatalf("GetApp returned %v after %d attempts", err, tripper.callCount())
 			}

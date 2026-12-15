@@ -203,7 +203,7 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 	}
 	err = backoff.Retry(attempt, backoff.WithContext(policy, ctx))
 	if canRetry && span.IsRecording() {
-		recordRetryOutcome(span, attempts, reason, err)
+		recordRetryOutcome(ctx, span, attempts, reason, err)
 	}
 	if sendErr != nil {
 		tracing.RecordError(span, err, "failed to do request")

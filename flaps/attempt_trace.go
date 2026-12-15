@@ -89,7 +89,7 @@ func (a *attemptTrace) record(span trace.Span, attempt int, reason string, err e
 	))
 }
 
-func recordRetryOutcome(span trace.Span, attempts int, reason string, err error) {
+func recordRetryOutcome(ctx context.Context, span trace.Span, attempts int, reason string, err error) {
 	span.SetAttributes(attribute.Int("request.attempt_count", attempts))
 	if attempts == 1 && reason == "" {
 		return
@@ -98,7 +98,8 @@ func recordRetryOutcome(span trace.Span, attempts int, reason string, err error)
 	switch {
 	case err == nil:
 		outcome = "recovered"
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	// A dial timeout can match DeadlineExceeded while the caller is still live.
+	case errors.Is(err, context.Canceled), ctx.Err() == context.DeadlineExceeded && errors.Is(err, context.DeadlineExceeded):
 		outcome = "canceled"
 	case reason != "" && attempts == maxRequestRetries+1:
 		outcome = "exhausted"
