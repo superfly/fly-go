@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 type CreateAppRequest struct {
@@ -61,7 +62,9 @@ func (a *App) IsPostgresApp() bool {
 }
 
 func (f *Client) GetApp(ctx context.Context, name string) (app *App, err error) {
-	err = f._sendRequest(ctx, http.MethodGet, "/apps/"+url.PathEscape(name), nil, &app, nil)
+	// Keep the legacy flaps.none span name for consumers that match it exactly.
+	err = f.sendRequestWithStatus(ctx, http.MethodGet, "/apps/"+url.PathEscape(name), nil, &app, nil, 0,
+		attribute.String("request.operation", "flaps.get_app"))
 	return
 }
 
