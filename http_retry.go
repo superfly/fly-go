@@ -58,10 +58,10 @@ func recordHTTPRetry(a rehttp.Attempt, retry bool, delay time.Duration) {
 	}
 	if err := a.Error; err != nil {
 		attrs = append(attrs, attribute.String("http.error.kind", httpErrorKind(ctx, err)))
-		// With no response, Temporary is the only retry predicate. Omit
-		// it when the policy short-circuited instead of calling it again.
+		// A negative lookup can be retried even when Temporary returned false.
 		if a.Response == nil && !retriesDisabled(ctx) && a.Index < maxHTTPRetries {
-			attrs = append(attrs, attribute.Bool("http.error.temporary", retry))
+			temporary := retry && !isMissingHostDial(err, a.Request.URL.Hostname())
+			attrs = append(attrs, attribute.Bool("http.error.temporary", temporary))
 		}
 		var op *net.OpError
 		if errors.As(err, &op) {

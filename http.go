@@ -3,11 +3,14 @@ package fly
 import (
 	"context"
 	"math"
+	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/PuerkitoBio/rehttp"
+	"github.com/superfly/fly-go/internal/httpretry"
 )
 
 const maxHTTPRetries = 3
@@ -21,6 +24,7 @@ func NewHTTPClient(logger Logger, transport http.RoundTripper) (*http.Client, er
 			rehttp.RetryMaxRetries(maxHTTPRetries),
 			rehttp.RetryAny(
 				rehttp.RetryTemporaryErr(),
+				retryMissingAPIHost,
 				rehttp.RetryStatuses(502, 503),
 				retryIssueSSHCertificateServerError,
 			),
@@ -41,6 +45,39 @@ func NewHTTPClient(logger Logger, transport http.RoundTripper) (*http.Client, er
 	return &http.Client{
 		Transport: retryTransport,
 	}, nil
+}
+
+// A known API name can briefly have no usable addresses. Give a bodyless
+// read one more dial within the existing transport budget. A negative answer
+// after any previous attempt is final, even if the prior failure was different.
+func retryMissingAPIHost(a rehttp.Attempt) bool {
+	req := a.Request
+	if a.Index != 0 || a.Error == nil || a.Response != nil || req.Context().Err() != nil {
+		return false
+	}
+	if req.Method != http.MethodGet || (req.Body != nil && req.Body != http.NoBody) {
+		return false
+	}
+	if req.URL.Scheme != "https" || (req.URL.Port() != "" && req.URL.Port() != "443") {
+		return false
+	}
+	host := req.URL.Hostname()
+	if !strings.EqualFold(host, "api.machines.dev") && !strings.EqualFold(host, "api.fly.io") {
+		return false
+	}
+
+	return isMissingHostDial(a.Error, host) && !httpretry.IsFlapsRetry(req.Context())
+}
+
+// A proxy lookup, a read error or an error string alone is insufficient.
+func isMissingHostDial(err error, host string) bool {
+	op, ok := err.(*net.OpError)
+	if !ok || op.Op != "dial" {
+		return false
+	}
+	dns, ok := op.Err.(*net.DNSError)
+
+	return ok && dns.IsNotFound && !dns.IsTimeout && !dns.IsTemporary && strings.EqualFold(dns.Name, host)
 }
 
 func retryIssueSSHCertificateServerError(attempt rehttp.Attempt) bool {
