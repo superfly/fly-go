@@ -1,6 +1,7 @@
 package fly
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/superfly/fly-go/internal/errno"
 	"go.opentelemetry.io/otel/attribute"
@@ -106,6 +108,26 @@ func TestHTTPRetryDecisions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Ensure a dialer's own deadline is distinct from an expired request deadline.
+func TestHTTPDialDeadline(t *testing.T) {
+	ctx := t.Context()
+	dialer := net.Dialer{Deadline: time.Unix(1, 0)}
+	conn, err := dialer.DialContext(ctx, "tcp", "127.0.0.1:1")
+	if err == nil {
+		conn.Close()
+		t.Fatal("dial succeeded with an expired deadline")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || httpErrorKind(ctx, err) != "timeout" {
+		t.Fatalf("dial timeout %v classified as %q", err, httpErrorKind(ctx, err))
+	}
+
+	expired, cancel := context.WithDeadline(ctx, time.Unix(1, 0))
+	defer cancel()
+	if got := httpErrorKind(expired, fmt.Errorf("request: %w", expired.Err())); got != "deadline_exceeded" {
+		t.Fatalf("request deadline classified as %q", got)
 	}
 }
 
