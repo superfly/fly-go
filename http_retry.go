@@ -57,7 +57,7 @@ func recordHTTPRetry(a rehttp.Attempt, retry bool, delay time.Duration) {
 		attrs = append(attrs, attribute.Int("http.response.status_code", a.Response.StatusCode))
 	}
 	if err := a.Error; err != nil {
-		attrs = append(attrs, attribute.String("http.error.kind", httpErrorKind(err)))
+		attrs = append(attrs, attribute.String("http.error.kind", httpErrorKind(ctx, err)))
 		// A negative lookup can be retried even when Temporary returned false.
 		if a.Response == nil && !retriesDisabled(ctx) && a.Index < maxHTTPRetries {
 			temporary := retry && !isMissingHostDial(err, a.Request.URL.Hostname())
@@ -78,13 +78,14 @@ func recordHTTPRetry(a rehttp.Attempt, retry bool, delay time.Duration) {
 	span.AddEvent("http.retry_decision", trace.WithAttributes(attrs...))
 }
 
-func httpErrorKind(err error) string {
+func httpErrorKind(ctx context.Context, err error) string {
 	var dns *net.DNSError
 	var netErr net.Error
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "canceled"
-	case errors.Is(err, context.DeadlineExceeded):
+	// A dialer's own timeout also matches context.DeadlineExceeded.
+	case ctx.Err() == context.DeadlineExceeded && errors.Is(err, context.DeadlineExceeded):
 		return "deadline_exceeded"
 	case errors.As(err, &dns):
 		return "dns"
