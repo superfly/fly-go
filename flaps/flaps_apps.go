@@ -78,6 +78,7 @@ func (f *Client) GetApp(ctx context.Context, name string) (app *App, err error) 
 	// Keep the legacy flaps.none span name for consumers that match it exactly.
 	err = f.sendRequestWithStatus(ctx, http.MethodGet, path, nil, &app, nil, 0,
 		attribute.String("request.operation", "flaps.get_app"))
+
 	return
 }
 
