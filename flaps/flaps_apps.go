@@ -61,9 +61,22 @@ func (a *App) IsPostgresApp() bool {
 	return a.AppRole == "postgres_cluster"
 }
 
+type appNameCheckKey struct{}
+
+// WithAppNameCheck asks GetApp and AppNameAvailable to skip the replication
+// wait for a missing name. Use it only for suggestions before creation,
+// since a recently created app may still be missing.
+func WithAppNameCheck(ctx context.Context) context.Context {
+	return context.WithValue(ctx, appNameCheckKey{}, true)
+}
+
 func (f *Client) GetApp(ctx context.Context, name string) (app *App, err error) {
+	path := "/apps/" + url.PathEscape(name)
+	if check, _ := ctx.Value(appNameCheckKey{}).(bool); check {
+		path += "?wait=false"
+	}
 	// Keep the legacy flaps.none span name for consumers that match it exactly.
-	err = f.sendRequestWithStatus(ctx, http.MethodGet, "/apps/"+url.PathEscape(name), nil, &app, nil, 0,
+	err = f.sendRequestWithStatus(ctx, http.MethodGet, path, nil, &app, nil, 0,
 		attribute.String("request.operation", "flaps.get_app"))
 	return
 }
@@ -152,7 +165,7 @@ func (f *Client) DeleteApp(ctx context.Context, name string) error {
 // this client cannot see. The API does not hide that: it looks the name up
 // globally and then refuses the read, so a name held by another organization
 // comes back as a 403 and counts as taken just as much as an app we can read.
-// Only a 404 means the name is free.
+// A 404 suggests the name is free. Only creation can confirm it.
 //
 // Any other failure is returned as-is, alongside a false that means "not
 // available" rather than "taken", because such a failure says nothing either
