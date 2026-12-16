@@ -217,3 +217,31 @@ func TestAppNameAvailable(t *testing.T) {
 		})
 	}
 }
+
+func TestAppNameCheckIsOptIn(t *testing.T) {
+	transport := &listAppsRoundTripper{bodies: []string{"{}", "{}", "{}", "{}"}}
+	client := newTestClient(t, transport)
+	ctx := t.Context()
+	if _, err := client.AppNameAvailable(WithAppNameCheck(ctx), "some-app"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.AppNameAvailable(ctx, "some-app"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.GetApp(ctx, "some-app"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.WaitForApp(ctx, "some-app"); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/v1/apps/some-app"
+	paths := []string{path + "?wait=false", path, path, path}
+	if len(transport.requests) != len(paths) {
+		t.Fatalf("got %d requests, want %d", len(transport.requests), len(paths))
+	}
+	for i, want := range paths {
+		if got := transport.requests[i].URL.RequestURI(); got != want {
+			t.Errorf("request %d = %q, want %q", i, got, want)
+		}
+	}
+}
