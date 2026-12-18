@@ -1359,6 +1359,13 @@ type MachineStartResponse struct {
 }
 
 type LaunchMachineInput struct {
+	// ImagePins maps exact image names in Config to manifest digests for
+	// this create or update. The guest still sees the configured names.
+	// Without containers or volumes, an empty value for Config.Image
+	// and any file aliases pins the digest returned in ImageRef.
+	// The pointer keeps LaunchMachineInput comparable.
+	ImagePins *map[string]string `toml:"-" json:"image_pins,omitempty"`
+
 	Config                  *MachineConfig `toml:"config,omitempty" json:"config,omitempty"`
 	Region                  string         `toml:"region,omitempty" json:"region,omitempty"`
 	Name                    string         `toml:"name,omitempty" json:"name,omitempty"`
