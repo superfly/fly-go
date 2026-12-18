@@ -2,14 +2,52 @@ package flaps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	fly "github.com/superfly/fly-go"
 )
+
+// SDK users can compare inputs and use them as map keys.
+var _ map[fly.LaunchMachineInput]struct{}
+
+func TestMachineDeploymentImagePin(t *testing.T) {
+	const tag = "registry.fly.io/app:latest"
+	for _, pins := range []*map[string]string{nil, {tag: ""}, {tag: "sha256:" + strings.Repeat("a", 64)}} {
+		in := fly.LaunchMachineInput{Config: &fly.MachineConfig{Image: tag}, ImagePins: pins}
+		transport := &captureTripper{}
+		client := newTestClient(t, transport)
+		for _, id := range []string{"", "m123"} {
+			var err error
+			if id == "" {
+				_, err = client.Launch(t.Context(), "app", in)
+			} else {
+				in.ID = id
+				_, err = client.Update(t.Context(), "app", in, "")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var req struct {
+				Config struct {
+					Image string `json:"image"`
+				} `json:"config"`
+				Pins *map[string]string `json:"image_pins"`
+			}
+			if err := json.NewDecoder(transport.req.Body).Decode(&req); err != nil {
+				t.Fatal(err)
+			}
+			if req.Config.Image != tag || !reflect.DeepEqual(req.Pins, pins) {
+				t.Fatalf("id %q, want tag %q and pins %v, got %+v", id, tag, pins, req)
+			}
+		}
+	}
+}
 
 func TestMachineRequestsEscapeParameters(t *testing.T) {
 	ctx := context.Background()
