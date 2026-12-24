@@ -744,6 +744,7 @@ func TestRestoreManagedPostgresClusterFromBackup(t *testing.T) {
 	cluster, err := client.RestoreManagedPostgresCluster(context.Background(), "mpg-source", RestoreManagedPostgresClusterRequest{
 		BackupID: "20260601-120000F",
 		Name:     "restored-db",
+		Region:   "iad",
 	})
 	if err != nil {
 		t.Fatalf("RestoreManagedPostgresCluster() error = %v", err)
@@ -768,6 +769,9 @@ func TestRestoreManagedPostgresClusterFromBackup(t *testing.T) {
 	}
 	if got, want := sent["name"], "restored-db"; got != want {
 		t.Fatalf("sent name = %v, want %q", got, want)
+	}
+	if got, want := sent["region"], "iad"; got != want {
+		t.Fatalf("sent region = %v, want %q", got, want)
 	}
 	if _, ok := sent["pitr_time"]; ok {
 		t.Fatalf("pitr_time unexpectedly present in request: %s", body)
@@ -806,6 +810,9 @@ func TestRestoreManagedPostgresClusterToPointInTime(t *testing.T) {
 	}
 	if _, ok := sent["backup_id"]; ok {
 		t.Fatalf("backup_id unexpectedly present in request: %s", body)
+	}
+	if _, ok := sent["region"]; ok {
+		t.Fatalf("region unexpectedly present in request: %s", body)
 	}
 	if _, ok := sent["name"]; ok {
 		t.Fatalf("name unexpectedly present in request: %s", body)
