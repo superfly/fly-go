@@ -167,11 +167,12 @@ type CreateManagedPostgresBackupRequest struct {
 
 // RestoreManagedPostgresClusterRequest is the body for
 // POST /v1/postgres/:id/restore. Exactly one of BackupID or PITRTime is
-// required by the API; Name is optional.
+// required by the API; Name and Region are optional.
 type RestoreManagedPostgresClusterRequest struct {
 	BackupID string `json:"backup_id,omitempty"`
 	PITRTime string `json:"pitr_time,omitempty"`
 	Name     string `json:"name,omitempty"`
+	Region   string `json:"region,omitempty"`
 }
 
 // ForkManagedPostgresClusterRequest is the body for
