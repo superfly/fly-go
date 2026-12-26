@@ -256,12 +256,13 @@ func (m *Machine) MostRecentStartTimeAfterLaunch() (time.Time, error) {
 		firstExit   = -1
 	)
 	for i, e := range m.Events {
-		switch e.Type {
-		case "start":
+		// Events are newest first, so keep only the first match of each type.
+		switch {
+		case e.Type == "start" && firstStart == -1:
 			firstStart = i
-		case "launch":
+		case e.Type == "launch" && firstLaunch == -1:
 			firstLaunch = i
-		case "exit":
+		case e.Type == "exit" && firstExit == -1:
 			firstExit = i
 		}
 		if firstStart != -1 && firstLaunch != -1 {
