@@ -7,7 +7,7 @@ require (
 	github.com/PuerkitoBio/rehttp v1.4.0
 	github.com/superfly/client-signals/go v0.5.0
 	github.com/superfly/graphql v0.2.6
-	github.com/superfly/macaroon v0.3.6
+	github.com/superfly/macaroon v0.3.7
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
 	golang.org/x/crypto v0.62.0
