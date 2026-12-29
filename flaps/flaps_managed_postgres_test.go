@@ -1979,7 +1979,8 @@ func TestListManagedPostgresRolesTraversesPages(t *testing.T) {
 	}}
 	client := newTestFlapsClient(t, transport)
 
-	roles, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+	list, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+	roles := list.Roles
 	if err != nil {
 		t.Fatalf("ListManagedPostgresRoles() error = %v", err)
 	}
@@ -2064,7 +2065,8 @@ func TestListManagedPostgresRolesRetriesFailedPage(t *testing.T) {
 			}
 			client := newTestFlapsClient(t, transport)
 
-			roles, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+			list, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+			roles := list.Roles
 			if err != nil {
 				t.Fatalf("ListManagedPostgresRoles() error = %v", err)
 			}
@@ -2094,7 +2096,8 @@ func TestListManagedPostgresRolesGivesUpOnPageThatKeepsFailing(t *testing.T) {
 	}
 	client := newTestFlapsClient(t, transport)
 
-	roles, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+	list, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+	roles := list.Roles
 	var ferr *FlapsError
 	if !errors.As(err, &ferr) || ferr.ResponseStatusCode != http.StatusInternalServerError {
 		t.Fatalf("ListManagedPostgresRoles() error = %v, want a 500 FlapsError", err)
@@ -2137,7 +2140,8 @@ func TestListManagedPostgresRolesStopsWhenCanceledBetweenPages(t *testing.T) {
 		t.Fatalf("NewWithOptions: %v", err)
 	}
 
-	roles, err := client.ListManagedPostgresRoles(ctx, "mpg-123")
+	list, err := client.ListManagedPostgresRoles(ctx, "mpg-123")
+	roles := list.Roles
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("ListManagedPostgresRoles() error = %v, want context.Canceled", err)
 	}
@@ -2156,7 +2160,8 @@ func TestListManagedPostgresRolesEmptyIsNotNil(t *testing.T) {
 	transport := &managedPostgresRoundTripper{statusCode: http.StatusOK, body: `{"data":[]}`}
 	client := newTestFlapsClient(t, transport)
 
-	roles, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+	list, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+	roles := list.Roles
 	if err != nil {
 		t.Fatalf("ListManagedPostgresRoles() error = %v", err)
 	}
@@ -2179,7 +2184,7 @@ func TestListManagedPostgresRolesDoesNotRetryPagingOrVersionErrors(t *testing.T)
 		body   string
 	}{
 		{name: "expired_cursor", status: http.StatusBadRequest, body: `{"error":"cursor is expired"}`},
-		{name: "not_implemented", status: http.StatusNotImplemented, body: `{"error":"Customer roles are not available on this cluster yet"}`},
+		{name: "maintenance_required", status: http.StatusUnprocessableEntity, body: maintenanceRequiredBody("Customer roles are not available on this cluster yet")},
 	}
 
 	for _, tt := range tests {
@@ -2217,7 +2222,8 @@ func TestListManagedPostgresRolesRejectsRepeatedCursor(t *testing.T) {
 			transport := &listAppsRoundTripper{bodies: bodies}
 			client := newTestFlapsClient(t, transport)
 
-			roles, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+			list, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+			roles := list.Roles
 			if err == nil {
 				t.Fatalf("ListManagedPostgresRoles() = %#v, want an error", roles)
 			}
@@ -2231,62 +2237,670 @@ func TestListManagedPostgresRolesRejectsRepeatedCursor(t *testing.T) {
 	}
 }
 
-func TestManagedPostgresRolesAndLimitsClassifyNotImplemented(t *testing.T) {
+// maintenanceRequiredBody is what the API answers, with status 422, when a
+// cluster can't do the call yet.
+func maintenanceRequiredBody(message string) string {
+	return fmt.Sprintf(`{"error":%q,"status":"maintenance_required"}`, message)
+}
+
+func TestManagedPostgresClassifiesMaintenanceRequired(t *testing.T) {
+	const (
+		rolesMessage  = "Customer roles are not available on this cluster yet"
+		usersMessage  = "Custom users and database limits are not available on this cluster yet"
+		accessMessage = "Access management is not available on this cluster yet"
+	)
+	schema := "reports"
+
 	operations := []struct {
 		name    string
+		prefix  string
 		message string
 		run     func(*Client) error
 	}{
-		{name: "roles", message: "failed to list Managed Postgres roles: Customer roles are not available on this cluster yet", run: func(client *Client) error {
+		{name: "roles", prefix: "failed to list Managed Postgres roles", message: rolesMessage, run: func(client *Client) error {
 			_, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
 			return err
 		}},
-		{name: "role_members", message: "failed to list Managed Postgres role members: Customer roles are not available on this cluster yet", run: func(client *Client) error {
+		{name: "role_members", prefix: "failed to list Managed Postgres role members", message: rolesMessage, run: func(client *Client) error {
 			_, err := client.ListManagedPostgresRoleMembers(context.Background(), "mpg-123", "analytics")
 			return err
 		}},
-		{name: "set_databases", message: "failed to set Managed Postgres user databases: Custom users and database limits are not available on this cluster yet", run: func(client *Client) error {
+		{name: "create_role", prefix: "failed to create Managed Postgres role", message: rolesMessage, run: func(client *Client) error {
+			_, err := client.CreateManagedPostgresRole(context.Background(), "mpg-123", "analytics")
+			return err
+		}},
+		{name: "delete_role", prefix: "failed to delete Managed Postgres role", message: rolesMessage, run: func(client *Client) error {
+			return client.DeleteManagedPostgresRole(context.Background(), "mpg-123", "analytics")
+		}},
+		{name: "add_member", prefix: "failed to add Managed Postgres role member", message: rolesMessage, run: func(client *Client) error {
+			return client.AddManagedPostgresRoleMember(context.Background(), "mpg-123", "analytics", "alice")
+		}},
+		{name: "remove_member", prefix: "failed to remove Managed Postgres role member", message: rolesMessage, run: func(client *Client) error {
+			return client.RemoveManagedPostgresRoleMember(context.Background(), "mpg-123", "analytics", "alice")
+		}},
+		{name: "set_databases", prefix: "failed to set Managed Postgres user databases", message: usersMessage, run: func(client *Client) error {
 			return client.SetManagedPostgresUserDatabases(context.Background(), "mpg-123", "analytics", SetManagedPostgresUserDatabasesRequest{DatabasesLimited: true, Databases: []string{"app1"}})
 		}},
-		{name: "create", message: "failed to create Managed Postgres user: Custom users and database limits are not available on this cluster yet", run: func(client *Client) error {
+		{name: "create", prefix: "failed to create Managed Postgres user", message: usersMessage, run: func(client *Client) error {
 			_, err := client.CreateManagedPostgresUser(context.Background(), "mpg-123", CreateManagedPostgresUserRequest{Username: "analytics", Role: "custom"})
 			return err
 		}},
-		{name: "update", message: "failed to update Managed Postgres user role: Custom users and database limits are not available on this cluster yet", run: func(client *Client) error {
+		{name: "update", prefix: "failed to update Managed Postgres user role", message: usersMessage, run: func(client *Client) error {
 			return client.UpdateManagedPostgresUserRole(context.Background(), "mpg-123", "analytics", UpdateManagedPostgresUserRoleRequest{Role: string(ManagedPostgresUserRoleCustom)})
+		}},
+		{name: "list_access", prefix: "failed to list Managed Postgres access", message: accessMessage, run: func(client *Client) error {
+			_, err := client.ListManagedPostgresAccess(context.Background(), "mpg-123", "analytics")
+			return err
+		}},
+		{name: "set_access", prefix: "failed to set Managed Postgres access", message: accessMessage, run: func(client *Client) error {
+			return client.SetManagedPostgresAccess(context.Background(), "mpg-123", SetManagedPostgresAccessRequest{Grantee: "analytics", Database: "app", Schema: &schema, Level: ManagedPostgresAccessLevelRead})
+		}},
+		{name: "remove_access", prefix: "failed to remove Managed Postgres access", message: accessMessage, run: func(client *Client) error {
+			return client.RemoveManagedPostgresAccess(context.Background(), "mpg-123", "analytics", "app", nil)
 		}},
 	}
 
 	for _, operation := range operations {
 		t.Run(operation.name, func(t *testing.T) {
-			_, apiMessage, _ := strings.Cut(operation.message, ": ")
-			body, err := json.Marshal(map[string]string{"error": apiMessage})
-			if err != nil {
-				t.Fatalf("encode body: %v", err)
-			}
-			transport := &managedPostgresRoundTripper{statusCode: http.StatusNotImplemented, body: string(body)}
+			transport := &managedPostgresRoundTripper{statusCode: http.StatusUnprocessableEntity, body: maintenanceRequiredBody(operation.message)}
 
-			err = operation.run(newTestFlapsClient(t, transport))
-			if !errors.Is(err, ErrFlapsNotImplemented) {
-				t.Fatalf("request error = %v, want ErrFlapsNotImplemented", err)
+			err := operation.run(newTestFlapsClient(t, transport))
+			if !IsMaintenanceRequiredError(err) {
+				t.Fatalf("request error = %v, want a maintenance required error", err)
 			}
 			if errors.Is(err, ErrFlapsNotFound) {
 				t.Fatalf("request error = %v, unexpectedly classified as not found", err)
 			}
-			if got, want := err.Error(), operation.message; got != want {
+			if got, want := err.Error(), operation.prefix+": "+operation.message; got != want {
 				t.Fatalf("request error = %q, want %q", got, want)
 			}
 		})
-		t.Run(operation.name+"/internal_error", func(t *testing.T) {
-			transport := &managedPostgresRoundTripper{statusCode: http.StatusInternalServerError, body: `{"error":"boom"}`}
+		// A 422 without the status is a rejected request, and other statuses
+		// carrying no status word are not "needs an update" either.
+		for _, other := range []struct {
+			name   string
+			status int
+			body   string
+		}{
+			{name: "invalid_request", status: http.StatusUnprocessableEntity, body: `{"error":"role is required"}`},
+			{name: "waking", status: http.StatusConflict, body: `{"status":"cluster_waking","error":"The cluster is waking up. Please retry shortly."}`},
+			{name: "internal_error", status: http.StatusInternalServerError, body: `{"error":"boom"}`},
+		} {
+			t.Run(operation.name+"/"+other.name, func(t *testing.T) {
+				transport := &listAppsRoundTripper{
+					bodies:   []string{other.body, other.body, other.body, other.body},
+					statuses: []int{other.status, other.status, other.status, other.status},
+				}
 
-			err := operation.run(newTestFlapsClient(t, transport))
+				err := operation.run(newTestFlapsClient(t, transport))
+				var ferr *FlapsError
+				if !errors.As(err, &ferr) || ferr.ResponseStatusCode != other.status {
+					t.Fatalf("request error = %v, want a %d FlapsError", err, other.status)
+				}
+				if IsMaintenanceRequiredError(err) {
+					t.Fatalf("request error = %v, unexpectedly classified as maintenance required", err)
+				}
+			})
+		}
+	}
+
+	if IsMaintenanceRequiredError(nil) || IsMaintenanceRequiredError(errors.New("maintenance_required")) {
+		t.Fatal("a nil error and a plain error must not be classified as maintenance required")
+	}
+}
+
+// TestManagedPostgresWritesAreSentOnce covers the writes whose 5xx can come
+// after the change applied. The first answer is the API's write timeout. A
+// second request would get the scripted answer that follows it.
+func TestManagedPostgresWritesAreSentOnce(t *testing.T) {
+	const timeout = `{"error":"The cluster did not answer in time. The change may have been applied. Check before trying again."}`
+	schema := "reports"
+
+	writes := []struct {
+		name string
+		// second is what the API would answer if the request were sent again
+		// after the first one applied.
+		secondStatus int
+		secondBody   string
+		run          func(*Client) error
+	}{
+		{name: "create_user", secondStatus: http.StatusConflict, secondBody: `{"error":"User already exists"}`, run: func(client *Client) error {
+			_, err := client.CreateManagedPostgresUser(context.Background(), "mpg-123", CreateManagedPostgresUserRequest{Username: "analytics", Role: "custom"})
+			return err
+		}},
+		{name: "update_user_role", secondStatus: http.StatusNoContent, run: func(client *Client) error {
+			return client.UpdateManagedPostgresUserRole(context.Background(), "mpg-123", "analytics", UpdateManagedPostgresUserRoleRequest{Role: "reader"})
+		}},
+		{name: "delete_user", secondStatus: http.StatusNotFound, secondBody: `{"error":"User not found"}`, run: func(client *Client) error {
+			return client.DeleteManagedPostgresUser(context.Background(), "mpg-123", "analytics")
+		}},
+		{name: "set_databases", secondStatus: http.StatusNoContent, run: func(client *Client) error {
+			return client.SetManagedPostgresUserDatabases(context.Background(), "mpg-123", "analytics", SetManagedPostgresUserDatabasesRequest{DatabasesLimited: true, Databases: []string{"app1"}})
+		}},
+		{name: "create_role", secondStatus: http.StatusConflict, secondBody: `{"error":"A user or role named \"analytics\" already exists"}`, run: func(client *Client) error {
+			_, err := client.CreateManagedPostgresRole(context.Background(), "mpg-123", "analytics")
+			return err
+		}},
+		{name: "delete_role", secondStatus: http.StatusNotFound, secondBody: `{"error":"role \"analytics\" does not exist"}`, run: func(client *Client) error {
+			return client.DeleteManagedPostgresRole(context.Background(), "mpg-123", "analytics")
+		}},
+		{name: "add_member", secondStatus: http.StatusNoContent, run: func(client *Client) error {
+			return client.AddManagedPostgresRoleMember(context.Background(), "mpg-123", "analytics", "alice")
+		}},
+		{name: "remove_member", secondStatus: http.StatusNoContent, run: func(client *Client) error {
+			return client.RemoveManagedPostgresRoleMember(context.Background(), "mpg-123", "analytics", "alice")
+		}},
+		{name: "set_access", secondStatus: http.StatusNoContent, run: func(client *Client) error {
+			return client.SetManagedPostgresAccess(context.Background(), "mpg-123", SetManagedPostgresAccessRequest{Grantee: "analytics", Database: "app", Schema: &schema, Level: ManagedPostgresAccessLevelReadWrite})
+		}},
+		{name: "remove_access", secondStatus: http.StatusNoContent, run: func(client *Client) error {
+			return client.RemoveManagedPostgresAccess(context.Background(), "mpg-123", "analytics", "app", nil)
+		}},
+	}
+
+	for _, write := range writes {
+		t.Run(write.name, func(t *testing.T) {
+			transport := &scriptedTripper{steps: []step{
+				{statusCode: http.StatusServiceUnavailable, body: timeout},
+				{statusCode: write.secondStatus, body: write.secondBody},
+			}}
+
+			err := write.run(newTestFlapsClient(t, transport))
 			var ferr *FlapsError
-			if !errors.As(err, &ferr) || ferr.ResponseStatusCode != http.StatusInternalServerError {
-				t.Fatalf("request error = %v, want a 500 FlapsError", err)
+			if !errors.As(err, &ferr) || ferr.ResponseStatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("request error = %v, want the first answer, a 503 FlapsError", err)
 			}
-			if errors.Is(err, ErrFlapsNotImplemented) {
-				t.Fatalf("request error = %v, unexpectedly classified as not implemented", err)
+			if got := transport.callCount(); got != 1 {
+				t.Fatalf("request count = %d, want 1", got)
+			}
+		})
+	}
+}
+
+// TestManagedPostgresPagedListsRetryInOnePlace pins how often a failing page
+// is asked for. The page loop retries three times. With the HTTP client's own
+// three retries on top, a 502 or a 503 would be sent 16 times.
+func TestManagedPostgresPagedListsRetryInOnePlace(t *testing.T) {
+	lists := []struct {
+		name string
+		run  func(*Client) error
+	}{
+		{name: "roles", run: func(client *Client) error {
+			_, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+			return err
+		}},
+		{name: "role_members", run: func(client *Client) error {
+			_, err := client.ListManagedPostgresRoleMembers(context.Background(), "mpg-123", "analytics")
+			return err
+		}},
+	}
+
+	for _, list := range lists {
+		for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable} {
+			t.Run(list.name+"/"+strconv.Itoa(status), func(t *testing.T) {
+				steps := []step{{body: `{"data":[{"name":"a"}],"next_cursor":"page-2"}`}}
+				for range 20 {
+					steps = append(steps, step{statusCode: status, body: `{"error":"try again"}`})
+				}
+				transport := &scriptedTripper{steps: steps}
+
+				err := list.run(newTestFlapsClient(t, transport))
+				var ferr *FlapsError
+				if !errors.As(err, &ferr) || ferr.ResponseStatusCode != status {
+					t.Fatalf("request error = %v, want a %d FlapsError", err, status)
+				}
+				// Page 1, then page 2 once and three retries.
+				if got := transport.callCount(); got != 5 {
+					t.Fatalf("request count = %d, want 5", got)
+				}
+			})
+		}
+	}
+}
+
+func TestListManagedPostgresRoleMembersRetriesFailedPage(t *testing.T) {
+	transport := &listAppsRoundTripper{
+		bodies: []string{
+			`{"data":[{"name":"alice"}],"next_cursor":"page-2"}`,
+			`{"error":"try again"}`,
+			`{"data":[{"name":"bob"}]}`,
+		},
+		statuses: []int{0, http.StatusInternalServerError},
+	}
+	client := newTestFlapsClient(t, transport)
+
+	members, err := client.ListManagedPostgresRoleMembers(context.Background(), "mpg-123", "analytics")
+	if err != nil {
+		t.Fatalf("ListManagedPostgresRoleMembers() error = %v", err)
+	}
+	if len(members) != 2 || members[0].Name != "alice" || members[1].Name != "bob" {
+		t.Fatalf("members = %#v, want alice, bob", members)
+	}
+	if len(transport.requests) != 3 {
+		t.Fatalf("request count = %d, want 3", len(transport.requests))
+	}
+	retried := transport.requests[2].URL.Query()
+	if retried.Get("cursor") != "page-2" || retried.Get("role") != "analytics" {
+		t.Fatalf("retried request query = %q, want cursor page-2 and role analytics", transport.requests[2].URL.RawQuery)
+	}
+}
+
+func TestListManagedPostgresRoleMembersStopsWhenCanceledBetweenPages(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			fmt.Fprint(w, `{"data":[{"name":"alice"}],"next_cursor":"page-2"}`)
+			return
+		}
+		// The client asks for page 2 only after it has read page 1. Cancel
+		// now, and answer only once the client has dropped the request.
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	t.Setenv("FLY_FLAPS_BASE_URL", server.URL)
+	client, err := NewWithOptions(context.Background(), NewClientOpts{})
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+
+	members, err := client.ListManagedPostgresRoleMembers(ctx, "mpg-123", "analytics")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ListManagedPostgresRoleMembers() error = %v, want context.Canceled", err)
+	}
+	if members != nil {
+		t.Fatalf("members = %#v, want nil", members)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("server saw %d requests, want 2", got)
+	}
+}
+
+func TestListManagedPostgresRolesReportsRoleCreation(t *testing.T) {
+	tests := []struct {
+		name   string
+		bodies []string
+		want   bool
+	}{
+		{name: "enabled", bodies: []string{`{"data":[{"name":"a","member_count":1}],"role_creation_enabled":true}`}, want: true},
+		{name: "disabled", bodies: []string{`{"data":[],"role_creation_enabled":false}`}},
+		// An API that predates the field says nothing, which reads as off.
+		{name: "absent", bodies: []string{`{"data":[{"name":"a","member_count":1}]}`}},
+		// Every page carries the field. The last one read is the newest.
+		{name: "last_page_wins", bodies: []string{
+			`{"data":[{"name":"a","member_count":1}],"next_cursor":"page-2","role_creation_enabled":false}`,
+			`{"data":[{"name":"b","member_count":0}],"role_creation_enabled":true}`,
+		}, want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newTestFlapsClient(t, &listAppsRoundTripper{bodies: tt.bodies})
+
+			list, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+			if err != nil {
+				t.Fatalf("ListManagedPostgresRoles() error = %v", err)
+			}
+			if list.RoleCreationEnabled != tt.want {
+				t.Fatalf("RoleCreationEnabled = %v, want %v", list.RoleCreationEnabled, tt.want)
+			}
+			if list.Roles == nil {
+				t.Fatal("Roles = nil, want a non-nil slice")
+			}
+		})
+	}
+}
+
+func TestListManagedPostgresUsersWithSupport(t *testing.T) {
+	const users = `"data":[{"username":"alice","role":"custom","roles":["analytics"],"databases_limited":true,"databases":["app"]}]`
+
+	tests := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{name: "supported", body: `{` + users + `,"custom_users_supported":true}`, want: true},
+		{name: "not_supported", body: `{` + users + `,"custom_users_supported":false}`},
+		// An API that predates the field says nothing, which reads as no.
+		{name: "absent", body: `{` + users + `}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := &managedPostgresRoundTripper{statusCode: http.StatusOK, body: tt.body}
+			client := newTestFlapsClient(t, transport)
+
+			list, err := client.ListManagedPostgresUsersWithSupport(context.Background(), "mpg-123")
+			if err != nil {
+				t.Fatalf("ListManagedPostgresUsersWithSupport() error = %v", err)
+			}
+			if list.CustomUsersSupported != tt.want {
+				t.Fatalf("CustomUsersSupported = %v, want %v", list.CustomUsersSupported, tt.want)
+			}
+			if len(list.Users) != 1 || list.Users[0].Username != "alice" || !list.Users[0].DatabasesLimited {
+				t.Fatalf("Users = %#v, want alice, limited", list.Users)
+			}
+			if got, want := transport.req.Method+" "+transport.req.URL.RequestURI(), "GET /v1/postgres/mpg-123/users"; got != want {
+				t.Fatalf("request = %q, want %q", got, want)
+			}
+			if got, want := actionFromContext(transport.req.Context()), managedPostgresUserList; got != want {
+				t.Fatalf("request action = %q, want %q", got, want)
+			}
+
+			// The older call reads the same answer and returns only the users.
+			users, err := client.ListManagedPostgresUsers(context.Background(), "mpg-123")
+			if err != nil || len(users) != 1 || users[0].Username != "alice" {
+				t.Fatalf("ListManagedPostgresUsers() = %#v, %v, want alice", users, err)
+			}
+		})
+	}
+}
+
+func TestManagedPostgresRoleAndAccessWrites(t *testing.T) {
+	schema, empty := "my/schema", ""
+
+	tests := []struct {
+		name       string
+		statusCode int
+		respBody   string
+		run        func(*Client) error
+		wantMethod string
+		wantURI    string
+		wantBody   string
+		wantAction flapsAction
+	}{
+		{
+			name: "create_role", statusCode: http.StatusCreated, respBody: `{"data":{"name":"analytics","member_count":0}}`,
+			run: func(client *Client) error {
+				role, err := client.CreateManagedPostgresRole(context.Background(), "mpg-123", "analytics")
+				if err == nil && (role != ManagedPostgresRole{Name: "analytics"}) {
+					return fmt.Errorf("role = %#v, want analytics with no members", role)
+				}
+
+				return err
+			},
+			wantMethod: http.MethodPost, wantURI: "/v1/postgres/mpg-123/roles", wantBody: `{"name":"analytics"}`, wantAction: managedPostgresRoleCreate,
+		},
+		{
+			// A role made with SQL can hold any character. It goes in the
+			// query, where "+" must be sent as %2B and "/" can't end the path.
+			name: "delete_role", statusCode: http.StatusNoContent,
+			run: func(client *Client) error {
+				return client.DeleteManagedPostgresRole(context.Background(), "mpg-123", "Team B+/..")
+			},
+			wantMethod: http.MethodDelete, wantURI: "/v1/postgres/mpg-123/roles?role=Team+B%2B%2F..", wantAction: managedPostgresRoleDelete,
+		},
+		{
+			name: "add_member", statusCode: http.StatusNoContent,
+			run: func(client *Client) error {
+				return client.AddManagedPostgresRoleMember(context.Background(), "mpg-123", "Team B", "alice")
+			},
+			wantMethod: http.MethodPost, wantURI: "/v1/postgres/mpg-123/roles/members", wantBody: `{"role":"Team B","member":"alice"}`, wantAction: managedPostgresRoleMemberAdd,
+		},
+		{
+			name: "remove_member", statusCode: http.StatusNoContent,
+			run: func(client *Client) error {
+				return client.RemoveManagedPostgresRoleMember(context.Background(), "mpg-123", "Team B", "a+b")
+			},
+			wantMethod: http.MethodDelete, wantURI: "/v1/postgres/mpg-123/roles/members?member=a%2Bb&role=Team+B", wantAction: managedPostgresRoleMemberRemove,
+		},
+		{
+			name: "set_access_to_schema", statusCode: http.StatusNoContent,
+			run: func(client *Client) error {
+				return client.SetManagedPostgresAccess(context.Background(), "mpg-123", SetManagedPostgresAccessRequest{Grantee: "analytics", Database: "app", Schema: &schema, Level: ManagedPostgresAccessLevelRead})
+			},
+			wantMethod: http.MethodPut, wantURI: "/v1/postgres/mpg-123/access", wantBody: `{"grantee":"analytics","database":"app","schema":"my/schema","level":"read"}`, wantAction: managedPostgresAccessSet,
+		},
+		{
+			// No schema key means the whole database.
+			name: "set_access_to_database", statusCode: http.StatusNoContent,
+			run: func(client *Client) error {
+				return client.SetManagedPostgresAccess(context.Background(), "mpg-123", SetManagedPostgresAccessRequest{Grantee: "analytics", Database: "app", Level: ManagedPostgresAccessLevelReadWrite})
+			},
+			wantMethod: http.MethodPut, wantURI: "/v1/postgres/mpg-123/access", wantBody: `{"grantee":"analytics","database":"app","level":"read_write"}`, wantAction: managedPostgresAccessSet,
+		},
+		{
+			// An empty schema is sent so the API rejects it, instead of
+			// reading a missing key as the whole database.
+			name: "set_access_sends_empty_schema", statusCode: http.StatusNoContent,
+			run: func(client *Client) error {
+				return client.SetManagedPostgresAccess(context.Background(), "mpg-123", SetManagedPostgresAccessRequest{Grantee: "analytics", Database: "app", Schema: &empty, Level: ManagedPostgresAccessLevelRead})
+			},
+			wantMethod: http.MethodPut, wantURI: "/v1/postgres/mpg-123/access", wantBody: `{"grantee":"analytics","database":"app","schema":"","level":"read"}`, wantAction: managedPostgresAccessSet,
+		},
+		{
+			name: "remove_access_to_schema", statusCode: http.StatusNoContent,
+			run: func(client *Client) error {
+				return client.RemoveManagedPostgresAccess(context.Background(), "mpg-123", "a+b", "app", &schema)
+			},
+			wantMethod: http.MethodDelete, wantURI: "/v1/postgres/mpg-123/access?database=app&grantee=a%2Bb&schema=my%2Fschema", wantAction: managedPostgresAccessRemove,
+		},
+		{
+			name: "remove_access_to_database", statusCode: http.StatusNoContent,
+			run: func(client *Client) error {
+				return client.RemoveManagedPostgresAccess(context.Background(), "mpg-123", "analytics", "app", nil)
+			},
+			wantMethod: http.MethodDelete, wantURI: "/v1/postgres/mpg-123/access?database=app&grantee=analytics", wantAction: managedPostgresAccessRemove,
+		},
+		{
+			name: "remove_access_sends_empty_schema", statusCode: http.StatusNoContent,
+			run: func(client *Client) error {
+				return client.RemoveManagedPostgresAccess(context.Background(), "mpg-123", "analytics", "app", &empty)
+			},
+			wantMethod: http.MethodDelete, wantURI: "/v1/postgres/mpg-123/access?database=app&grantee=analytics&schema=", wantAction: managedPostgresAccessRemove,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := &managedPostgresRoundTripper{statusCode: tt.statusCode, body: tt.respBody}
+
+			if err := tt.run(newTestFlapsClient(t, transport)); err != nil {
+				t.Fatalf("request error = %v", err)
+			}
+			if got := transport.req.Method; got != tt.wantMethod {
+				t.Fatalf("request method = %q, want %q", got, tt.wantMethod)
+			}
+			if got := transport.req.URL.RequestURI(); got != tt.wantURI {
+				t.Fatalf("request URI = %q, want %q", got, tt.wantURI)
+			}
+			if got := actionFromContext(transport.req.Context()); got != tt.wantAction {
+				t.Fatalf("request action = %q, want %q", got, tt.wantAction)
+			}
+			var body []byte
+			if transport.req.Body != nil {
+				var err error
+				if body, err = io.ReadAll(transport.req.Body); err != nil {
+					t.Fatalf("read request body: %v", err)
+				}
+			}
+			if got := strings.TrimSpace(string(body)); got != tt.wantBody {
+				t.Fatalf("request body = %s, want %s", got, tt.wantBody)
+			}
+		})
+	}
+}
+
+func TestListManagedPostgresAccess(t *testing.T) {
+	transport := &managedPostgresRoundTripper{
+		statusCode: http.StatusOK,
+		body: `{"data":[{"database":"app","schema":null,"level":"read"},` +
+			`{"database":"billing","schema":"reports","level":"read_write"},` +
+			`{"database":"billing","schema":"x","level":null}]}`,
+	}
+	client := newTestFlapsClient(t, transport)
+
+	access, err := client.ListManagedPostgresAccess(context.Background(), "mpg-123", "Team B+")
+	if err != nil {
+		t.Fatalf("ListManagedPostgresAccess() error = %v", err)
+	}
+	if got, want := transport.req.Method+" "+transport.req.URL.RequestURI(), "GET /v1/postgres/mpg-123/access?grantee=Team+B%2B"; got != want {
+		t.Fatalf("request = %q, want %q", got, want)
+	}
+	if got, want := actionFromContext(transport.req.Context()), managedPostgresAccessList; got != want {
+		t.Fatalf("request action = %q, want %q", got, want)
+	}
+	if len(access) != 3 {
+		t.Fatalf("access = %#v, want 3 entries", access)
+	}
+	if access[0].Database != "app" || access[0].Schema != nil || access[0].Level != ManagedPostgresAccessLevelRead {
+		t.Fatalf("access[0] = %#v, want read on all of app", access[0])
+	}
+	if access[1].Schema == nil || *access[1].Schema != "reports" || access[1].Level != ManagedPostgresAccessLevelReadWrite {
+		t.Fatalf("access[1] = %#v, want read_write on schema reports", access[1])
+	}
+	// A level this version does not know arrives as null.
+	if access[2].Level != "" {
+		t.Fatalf("access[2].Level = %q, want empty", access[2].Level)
+	}
+
+	for _, body := range []string{`{"data":[]}`, `{"data":null}`} {
+		empty, err := newTestFlapsClient(t, &managedPostgresRoundTripper{statusCode: http.StatusOK, body: body}).
+			ListManagedPostgresAccess(context.Background(), "mpg-123", "analytics")
+		if err != nil || empty == nil || len(empty) != 0 {
+			t.Fatalf("ListManagedPostgresAccess() with %s = %#v, %v, want an empty non-nil slice", body, empty, err)
+		}
+	}
+}
+
+// TestManagedPostgresRoleAndAccessErrors covers the answers a caller has to
+// tell apart on the new calls: a waking cluster, a deleted one, and a refusal.
+func TestManagedPostgresRoleAndAccessErrors(t *testing.T) {
+	calls := []struct {
+		name string
+		run  func(*Client) error
+	}{
+		{name: "create_role", run: func(client *Client) error {
+			_, err := client.CreateManagedPostgresRole(context.Background(), "mpg-123", "analytics")
+			return err
+		}},
+		{name: "delete_role", run: func(client *Client) error {
+			return client.DeleteManagedPostgresRole(context.Background(), "mpg-123", "analytics")
+		}},
+		{name: "add_member", run: func(client *Client) error {
+			return client.AddManagedPostgresRoleMember(context.Background(), "mpg-123", "analytics", "alice")
+		}},
+		{name: "remove_member", run: func(client *Client) error {
+			return client.RemoveManagedPostgresRoleMember(context.Background(), "mpg-123", "analytics", "alice")
+		}},
+		{name: "list_access", run: func(client *Client) error {
+			_, err := client.ListManagedPostgresAccess(context.Background(), "mpg-123", "analytics")
+			return err
+		}},
+		{name: "set_access", run: func(client *Client) error {
+			return client.SetManagedPostgresAccess(context.Background(), "mpg-123", SetManagedPostgresAccessRequest{Grantee: "analytics", Database: "app", Level: ManagedPostgresAccessLevelRead})
+		}},
+		{name: "remove_access", run: func(client *Client) error {
+			return client.RemoveManagedPostgresAccess(context.Background(), "mpg-123", "analytics", "app", nil)
+		}},
+		{name: "set_databases", run: func(client *Client) error {
+			return client.SetManagedPostgresUserDatabases(context.Background(), "mpg-123", "analytics", SetManagedPostgresUserDatabasesRequest{})
+		}},
+		{name: "roles", run: func(client *Client) error {
+			_, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+			return err
+		}},
+		{name: "role_members", run: func(client *Client) error {
+			_, err := client.ListManagedPostgresRoleMembers(context.Background(), "mpg-123", "analytics")
+			return err
+		}},
+	}
+
+	for _, call := range calls {
+		t.Run(call.name+"/waking", func(t *testing.T) {
+			transport := &scriptedTripper{steps: []step{
+				{statusCode: http.StatusConflict, body: `{"status":"cluster_waking","error":"The cluster is waking up. Please retry shortly."}`},
+				{statusCode: http.StatusNoContent},
+			}}
+
+			err := call.run(newTestFlapsClient(t, transport))
+			var ferr *FlapsError
+			if !errors.As(err, &ferr) || ferr.ResponseStatusCode != http.StatusConflict {
+				t.Fatalf("request error = %v, want a 409 FlapsError", err)
+			}
+			if code := GetErrorStatusCode(err); code == nil || *code != "cluster_waking" {
+				t.Fatalf("status code = %v, want cluster_waking", code)
+			}
+			// A 409 is the caller's to retry, after the Retry-After delay.
+			if got := transport.callCount(); got != 1 {
+				t.Fatalf("request count = %d, want 1", got)
+			}
+		})
+		t.Run(call.name+"/deleted", func(t *testing.T) {
+			transport := &scriptedTripper{steps: []step{
+				{statusCode: http.StatusGone, body: `{"error":"This cluster has been deleted"}`},
+				{statusCode: http.StatusNoContent},
+			}}
+
+			err := call.run(newTestFlapsClient(t, transport))
+			if !errors.Is(err, ErrFlapsGone) {
+				t.Fatalf("request error = %v, want ErrFlapsGone", err)
+			}
+			if !strings.HasSuffix(err.Error(), ": This cluster has been deleted") {
+				t.Fatalf("request error = %q, want the API's message", err)
+			}
+			if got := transport.callCount(); got != 1 {
+				t.Fatalf("request count = %d, want 1", got)
+			}
+		})
+	}
+}
+
+// TestManagedPostgresUserCallsRefuseNamesTheRouterRewrites covers user names
+// the API's router cleans out of the path. The redirect that follows turns
+// the call into a GET of another resource, which succeeds.
+func TestManagedPostgresUserCallsRefuseNamesTheRouterRewrites(t *testing.T) {
+	calls := []struct {
+		name string
+		run  func(*Client, string) error
+	}{
+		{name: "credentials", run: func(client *Client, username string) error {
+			_, err := client.GetManagedPostgresUserCredentials(context.Background(), "mpg-123", username)
+			return err
+		}},
+		{name: "update", run: func(client *Client, username string) error {
+			return client.UpdateManagedPostgresUserRole(context.Background(), "mpg-123", username, UpdateManagedPostgresUserRoleRequest{Role: "reader"})
+		}},
+		{name: "rotate", run: func(client *Client, username string) error {
+			_, err := client.RotateManagedPostgresUserPassword(context.Background(), "mpg-123", username, RotateManagedPostgresUserPasswordRequest{})
+			return err
+		}},
+		{name: "delete", run: func(client *Client, username string) error {
+			return client.DeleteManagedPostgresUser(context.Background(), "mpg-123", username)
+		}},
+		{name: "set_databases", run: func(client *Client, username string) error {
+			return client.SetManagedPostgresUserDatabases(context.Background(), "mpg-123", username, SetManagedPostgresUserDatabasesRequest{})
+		}},
+	}
+
+	for _, call := range calls {
+		for _, username := range []string{"", ".", ".."} {
+			t.Run(call.name+"/"+strconv.Quote(username), func(t *testing.T) {
+				transport := &scriptedTripper{steps: []step{{body: `{"data":{}}`}}}
+
+				err := call.run(newTestFlapsClient(t, transport), username)
+				if err == nil || !strings.Contains(err.Error(), "invalid Managed Postgres username "+strconv.Quote(username)) {
+					t.Fatalf("request error = %v, want an invalid username error", err)
+				}
+				if got := transport.callCount(); got != 0 {
+					t.Fatalf("request count = %d, want 0", got)
+				}
+			})
+		}
+		// A name that only contains dots, or holds other odd characters, is a
+		// path segment like any other.
+		t.Run(call.name+"/ordinary", func(t *testing.T) {
+			transport := &managedPostgresRoundTripper{statusCode: http.StatusOK, body: `{"data":{}}`}
+
+			if err := call.run(newTestFlapsClient(t, transport), "a..b"); err != nil {
+				t.Fatalf("request error = %v", err)
+			}
+			if !strings.HasPrefix(transport.req.URL.Path, "/v1/postgres/mpg-123/users/a..b") {
+				t.Fatalf("request path = %q, want the user a..b", transport.req.URL.Path)
 			}
 		})
 	}

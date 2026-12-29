@@ -94,4 +94,11 @@ const (
 	managedPostgresRoleList
 	managedPostgresRoleMemberList
 	managedPostgresUserDatabasesSet
+	managedPostgresRoleCreate
+	managedPostgresRoleDelete
+	managedPostgresRoleMemberAdd
+	managedPostgresRoleMemberRemove
+	managedPostgresAccessList
+	managedPostgresAccessSet
+	managedPostgresAccessRemove
 )
