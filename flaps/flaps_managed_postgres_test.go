@@ -376,44 +376,21 @@ func TestManagedPostgresUsersPreserveEscapedPaths(t *testing.T) {
 		username    string
 		expectedURI func(string) string
 	}{
+		// A user name with a slash is refused, so only the calls that keep the
+		// name out of the path have a URI.
 		{name: "slash", clusterID: "a/b", username: "user/name", expectedURI: func(operation string) string {
-			if operation == "list" || operation == "create" {
+			switch operation {
+			case "list", "create":
 				return "/v1/postgres/a%2Fb/users"
-			}
-			if operation == "rotate" {
-				return "/v1/postgres/a%2Fb/users/user%2Fname/rotate_password"
-			}
-			if operation == "set_databases" {
-				return "/v1/postgres/a%2Fb/users/user%2Fname/databases"
-			}
-			if operation == "roles" {
+			case "roles":
 				return "/v1/postgres/a%2Fb/roles?limit=1000"
-			}
-			if operation == "role_members" {
+			case "role_members":
 				return "/v1/postgres/a%2Fb/roles/members?limit=1000&role=user%2Fname"
+			default:
+				return ""
 			}
-
-			return "/v1/postgres/a%2Fb/users/user%2Fname"
 		}},
-		{name: "slash_and_dot_segment", clusterID: "a/../b", username: "user/../name", expectedURI: func(operation string) string {
-			if operation == "list" || operation == "create" {
-				return "/v1/postgres/a%2F..%2Fb/users"
-			}
-			if operation == "rotate" {
-				return "/v1/postgres/a%2F..%2Fb/users/user%2F..%2Fname/rotate_password"
-			}
-			if operation == "set_databases" {
-				return "/v1/postgres/a%2F..%2Fb/users/user%2F..%2Fname/databases"
-			}
-			if operation == "roles" {
-				return "/v1/postgres/a%2F..%2Fb/roles?limit=1000"
-			}
-			if operation == "role_members" {
-				return "/v1/postgres/a%2F..%2Fb/roles/members?limit=1000&role=user%2F..%2Fname"
-			}
-
-			return "/v1/postgres/a%2F..%2Fb/users/user%2F..%2Fname"
-		}},
+		{name: "slash_and_dot_segment", clusterID: "a/../b", username: "name", expectedURI: managedPostgresUserURIs("a%2F..%2Fb", "name", "name")},
 		{name: "percent", clusterID: "a%b", username: "user%name", expectedURI: managedPostgresUserURIs("a%25b", "user%25name", "user%25name")},
 		{name: "space", clusterID: "a b", username: "user name", expectedURI: managedPostgresUserURIs("a%20b", "user%20name", "user+name")},
 		{name: "non_ascii", clusterID: "é", username: "é", expectedURI: managedPostgresUserURIs("%C3%A9", "%C3%A9", "%C3%A9")},
@@ -424,10 +401,19 @@ func TestManagedPostgresUsersPreserveEscapedPaths(t *testing.T) {
 		for _, path := range paths {
 			t.Run(operation.name+"/"+path.name, func(t *testing.T) {
 				transport := &managedPostgresRoundTripper{statusCode: operation.statusCode, body: operation.body}
-				if err := operation.run(newTestFlapsClient(t, transport), path.clusterID, path.username); err != nil {
+				want := path.expectedURI(operation.name)
+				err := operation.run(newTestFlapsClient(t, transport), path.clusterID, path.username)
+				if want == "" {
+					if err == nil || transport.req != nil {
+						t.Fatalf("request error = %v, request = %v, want a refusal and no request", err, transport.req)
+					}
+
+					return
+				}
+				if err != nil {
 					t.Fatalf("request error = %v", err)
 				}
-				if got, want := transport.req.URL.RequestURI(), path.expectedURI(operation.name); got != want {
+				if got := transport.req.URL.RequestURI(); got != want {
 					t.Fatalf("request URI = %q, want %q", got, want)
 				}
 			})
@@ -2878,7 +2864,7 @@ func TestManagedPostgresUserCallsRefuseNamesTheRouterRewrites(t *testing.T) {
 	}
 
 	for _, call := range calls {
-		for _, username := range []string{"", ".", ".."} {
+		for _, username := range []string{"", ".", "..", "a/..", "../databases", "a/b"} {
 			t.Run(call.name+"/"+strconv.Quote(username), func(t *testing.T) {
 				transport := &scriptedTripper{steps: []step{{body: `{"data":{}}`}}}
 

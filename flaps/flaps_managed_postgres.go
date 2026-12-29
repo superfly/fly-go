@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	fly "github.com/superfly/fly-go"
 )
@@ -448,12 +449,12 @@ type managedPostgresPageEnvelope[T any] struct {
 }
 
 // managedPostgresUserPath returns the path of a user of a cluster. It refuses
-// the names the API's router would send somewhere else: an empty name, "."
-// and ".." are cleaned out of the path, and the redirect that follows turns
-// the call into a GET of another resource that succeeds.
+// the names the API's router can send somewhere else: an empty name, ".",
+// ".." and any name with a slash, such as "a/..", are cleaned out of the path,
+// and the redirect that follows turns the call into a GET of another resource
+// that succeeds. No user name the API accepts has a slash.
 func managedPostgresUserPath(id, username string) (string, error) {
-	switch username {
-	case "", ".", "..":
+	if username == "" || username == "." || username == ".." || strings.Contains(username, "/") {
 		return "", fmt.Errorf("invalid Managed Postgres username %q", username)
 	}
 
