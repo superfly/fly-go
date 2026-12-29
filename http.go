@@ -25,7 +25,12 @@ func NewHTTPClient(logger Logger, transport http.RoundTripper) (*http.Client, er
 			rehttp.RetryAny(
 				rehttp.RetryTemporaryErr(),
 				retryMissingAPIHost,
-				rehttp.RetryStatuses(502, 503),
+				rehttp.RetryAll(
+					func(attempt rehttp.Attempt) bool {
+						return !httpretry.StatusRetriesDisabled(attempt.Request.Context())
+					},
+					rehttp.RetryStatuses(502, 503),
+				),
 				retryIssueSSHCertificateServerError,
 			),
 		),

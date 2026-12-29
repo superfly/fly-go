@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -2438,6 +2439,80 @@ func TestManagedPostgresPagedListsRetryInOnePlace(t *testing.T) {
 				// Page 1, then page 2 once and three retries.
 				if got := transport.callCount(); got != 5 {
 					t.Fatalf("request count = %d, want 5", got)
+				}
+			})
+		}
+	}
+}
+
+// TestManagedPostgresPagedListsRetryNetworkErrors covers the errors that come
+// with no answer from the API. A page is asked for again as often as any other
+// GET is, and the pages already read are kept.
+func TestManagedPostgresPagedListsRetryNetworkErrors(t *testing.T) {
+	missing := &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{
+		Name: "api.machines.dev", Err: "no such host", IsNotFound: true,
+	}}
+	temporary := &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{
+		Name: "api.machines.dev", Err: "i/o timeout", IsTimeout: true, IsTemporary: true,
+	}}
+	lists := []struct {
+		name string
+		run  func(*Client) ([]string, error)
+	}{
+		{name: "roles", run: func(client *Client) ([]string, error) {
+			list, err := client.ListManagedPostgresRoles(context.Background(), "mpg-123")
+			var names []string
+			for _, role := range list.Roles {
+				names = append(names, role.Name)
+			}
+
+			return names, err
+		}},
+		{name: "role_members", run: func(client *Client) ([]string, error) {
+			members, err := client.ListManagedPostgresRoleMembers(context.Background(), "mpg-123", "analytics")
+			var names []string
+			for _, member := range members {
+				names = append(names, member.Name)
+			}
+
+			return names, err
+		}},
+	}
+	page1 := step{body: `{"data":[{"name":"a"}],"next_cursor":"page-2"}`}
+	page2 := step{body: `{"data":[{"name":"b"}]}`}
+	tests := []struct {
+		name    string
+		steps   []step
+		wantErr error
+	}{
+		{name: "missing_host_first_page", steps: []step{{err: missing}, page1, page2}},
+		{name: "missing_host_later_page", steps: []step{page1, {err: missing}, page2}},
+		{name: "missing_host_persists", steps: []step{page1, {err: missing}, {err: missing}}, wantErr: missing},
+		{name: "temporary_first_page", steps: []step{{err: temporary}, page1, page2}},
+		{name: "temporary_later_page", steps: []step{page1, {err: temporary}, page2}},
+		{name: "temporary_persists", steps: []step{page1, {err: temporary}, {err: temporary}, {err: temporary}, {err: temporary}}, wantErr: temporary},
+	}
+
+	for _, list := range lists {
+		for _, tc := range tests {
+			t.Run(list.name+"/"+tc.name, func(t *testing.T) {
+				// Only the real API host is dialed again after a missing name.
+				t.Setenv("FLY_FLAPS_BASE_URL", "")
+				transport := &scriptedTripper{steps: tc.steps}
+				client, err := NewWithOptions(context.Background(), NewClientOpts{Transport: transport})
+				if err != nil {
+					t.Fatalf("NewWithOptions: %v", err)
+				}
+
+				names, err := list.run(client)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("request error = %v, want %v", err, tc.wantErr)
+				}
+				if tc.wantErr == nil && !slices.Equal(names, []string{"a", "b"}) {
+					t.Fatalf("names = %q, want a, b", names)
+				}
+				if got, want := transport.callCount(), len(tc.steps); got != want {
+					t.Fatalf("request count = %d, want %d", got, want)
 				}
 			})
 		}

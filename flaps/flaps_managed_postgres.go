@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	fly "github.com/superfly/fly-go"
+	"github.com/superfly/fly-go/internal/httpretry"
 )
 
 type ManagedPostgresEndpoint struct {
@@ -861,12 +862,13 @@ const managedPostgresPageSize = 1_000
 
 // listManagedPostgresPages reads every page of a paged Managed Postgres list.
 // query holds the list's own parameters; limit and cursor are added here.
-// Only a failed page is retried, here and nowhere else: the HTTP client's own
-// retries are off, or a 502 or 503 would be sent 16 times. Any page that
-// still fails fails the whole call. An empty list is a non-nil empty slice.
+// Only a failed page is retried. Error statuses are retried here and nowhere
+// else: the HTTP client's own retry of them is off, or a 502 or 503 would be
+// sent 16 times. The HTTP client still retries temporary network errors and a
+// missing API host. Any page that still fails fails the whole call. An empty list is a non-nil empty slice.
 // The last page read is returned too, for the fields sent beside the items.
 func listManagedPostgresPages[T any](ctx context.Context, f *Client, endpoint string, query url.Values) ([]T, managedPostgresPageEnvelope[T], error) {
-	ctx = fly.WithoutHTTPRetries(ctx)
+	ctx = httpretry.WithoutStatusRetries(ctx)
 
 	items := []T{}
 	seen := map[string]bool{}
