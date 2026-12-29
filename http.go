@@ -1,35 +1,38 @@
 package fly
 
 import (
-	"bytes"
 	"context"
-	"io"
 	"math"
-	"mime"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/PuerkitoBio/rehttp"
+	"github.com/superfly/fly-go/internal/httpretry"
 )
 
+const maxHTTPRetries = 3
+
 func NewHTTPClient(logger Logger, transport http.RoundTripper) (*http.Client, error) {
-	retryTransport := rehttp.NewTransport(
-		transport,
+	retry, delay := traceHTTPRetries(
 		rehttp.RetryAll(
 			func(attempt rehttp.Attempt) bool {
 				return !retriesDisabled(attempt.Request.Context())
 			},
-			rehttp.RetryMaxRetries(3),
+			rehttp.RetryMaxRetries(maxHTTPRetries),
 			rehttp.RetryAny(
 				rehttp.RetryTemporaryErr(),
+				retryMissingAPIHost,
 				rehttp.RetryStatuses(502, 503),
+				retryIssueSSHCertificateServerError,
 			),
 		),
 		rehttp.ExpJitterDelay(100*time.Millisecond, 1*time.Second),
 	)
 
+	retryTransport := rehttp.NewTransport(transport, retry, delay)
 	if logger != nil {
 		return &http.Client{
 			Transport: &LoggingTransport{
@@ -42,6 +45,45 @@ func NewHTTPClient(logger Logger, transport http.RoundTripper) (*http.Client, er
 	return &http.Client{
 		Transport: retryTransport,
 	}, nil
+}
+
+// A known API name can briefly have no usable addresses. Give a bodyless
+// read one more dial within the existing transport budget. A negative answer
+// after any previous attempt is final, even if the prior failure was different.
+func retryMissingAPIHost(a rehttp.Attempt) bool {
+	req := a.Request
+	if a.Index != 0 || a.Error == nil || a.Response != nil || req.Context().Err() != nil {
+		return false
+	}
+	if req.Method != http.MethodGet || (req.Body != nil && req.Body != http.NoBody) {
+		return false
+	}
+	if req.URL.Scheme != "https" || (req.URL.Port() != "" && req.URL.Port() != "443") {
+		return false
+	}
+	host := req.URL.Hostname()
+	if !strings.EqualFold(host, "api.machines.dev") && !strings.EqualFold(host, "api.fly.io") {
+		return false
+	}
+
+	return isMissingHostDial(a.Error, host) && !httpretry.IsFlapsRetry(req.Context())
+}
+
+// A proxy lookup, a read error or an error string alone is insufficient.
+func isMissingHostDial(err error, host string) bool {
+	op, ok := err.(*net.OpError)
+	if !ok || op.Op != "dial" {
+		return false
+	}
+	dns, ok := op.Err.(*net.DNSError)
+
+	return ok && dns.IsNotFound && !dns.IsTimeout && !dns.IsTemporary && strings.EqualFold(dns.Name, host)
+}
+
+func retryIssueSSHCertificateServerError(attempt rehttp.Attempt) bool {
+	return attempt.Response != nil &&
+		attempt.Response.StatusCode == http.StatusInternalServerError &&
+		actionFromCtx(attempt.Request.Context()) == "issue_ssh_certificates"
 }
 
 type LoggingTransport struct {
@@ -71,22 +113,6 @@ func (t *LoggingTransport) logRequest(req *http.Request) {
 	defer t.mu.Unlock()
 
 	t.Logger.Debugf("--> %s %s\n", req.Method, req.URL)
-
-	if req.Body == nil {
-		return
-	}
-
-	defer func() { _ = req.Body.Close() }()
-
-	data, err := io.ReadAll(req.Body)
-
-	if err != nil {
-		t.Logger.Debug("error reading request body:", err)
-	} else {
-		t.Logger.Debug(string(redactJSON(data)))
-	}
-
-	req.Body = io.NopCloser(bytes.NewReader(data))
 }
 
 func (t *LoggingTransport) logResponse(resp *http.Response) {
@@ -99,95 +125,6 @@ func (t *LoggingTransport) logResponse(resp *http.Response) {
 	} else {
 		t.Logger.Debugf("<-- %d %s\n", resp.StatusCode, resp.Request.URL)
 	}
-
-	// A successful credentials response may contain secrets under fields that
-	// generic JSON key redaction does not recognize. Suppress its body entirely.
-	if resp.StatusCode < 300 && hasSensitiveResponseBody(resp.Request.Context()) {
-		t.Logger.Debugf("  <-- %s: [response body redacted: contains credentials]\n", resp.Request.URL)
-		return
-	}
-
-	// Wrap the body so reads are logged without buffering what the caller sees or closing early.
-	// JSON bodies are logged whole once fully read so credential fields can be redacted;
-	// anything else is logged as it streams.
-	resp.Body = &loggingReadCloser{
-		rc:         resp.Body,
-		logger:     t.Logger,
-		requestURL: resp.Request.URL.String(),
-		json:       isJSONContentType(resp.Header.Get("Content-Type")),
-	}
-}
-
-// maxLoggedResponseBody caps how much of a JSON response is held back for redacted logging.
-const maxLoggedResponseBody = 1 << 20
-
-// loggingReadCloser logs bytes as they are read from the underlying ReadCloser.
-// The caller always receives the bytes immediately; only the log write is deferred for JSON bodies.
-type loggingReadCloser struct {
-	requestURL string
-	rc         io.ReadCloser
-	logger     Logger
-	json       bool
-	buf        bytes.Buffer
-	truncated  bool
-	logged     bool
-}
-
-func (l *loggingReadCloser) Read(p []byte) (int, error) {
-	n, err := l.rc.Read(p)
-	if n > 0 {
-		if l.json {
-			l.buffer(p[:n])
-		} else {
-			l.logger.Debugf("  <-- %s: %s", l.requestURL, string(p[:n]))
-		}
-	}
-	if err != nil {
-		l.flush()
-	}
-
-	return n, err
-}
-
-func (l *loggingReadCloser) buffer(data []byte) {
-	if l.truncated {
-		return
-	}
-	if l.buf.Len()+len(data) > maxLoggedResponseBody {
-		l.truncated = true
-		l.buf.Reset()
-
-		return
-	}
-	l.buf.Write(data)
-}
-
-func (l *loggingReadCloser) flush() {
-	if !l.json || l.logged {
-		return
-	}
-	l.logged = true
-	switch {
-	case l.truncated:
-		l.logger.Debugf("  <-- %s: [body over %d bytes not logged]", l.requestURL, maxLoggedResponseBody)
-	case l.buf.Len() > 0:
-		l.logger.Debugf("  <-- %s: %s", l.requestURL, string(redactJSON(l.buf.Bytes())))
-	}
-}
-
-func (l *loggingReadCloser) Close() error {
-	l.flush()
-
-	return l.rc.Close()
-}
-
-func isJSONContentType(contentType string) bool {
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return false
-	}
-
-	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 }
 
 func shiftedDuration(d time.Duration, dicimal int) time.Duration {

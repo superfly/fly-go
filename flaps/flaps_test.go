@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/superfly/client-signals/go"
+	fly "github.com/superfly/fly-go"
 	"github.com/superfly/fly-go/internal/errno"
 	"golang.org/x/net/http2"
 )
@@ -31,6 +32,24 @@ func TestNewWithOptionsSetsCookieJar(t *testing.T) {
 	}
 	if client.httpClient.Jar == nil {
 		t.Fatal("httpClient.Jar is nil")
+	}
+}
+
+func TestNewRequestUsesBaseOriginAndPreservesEndpoint(t *testing.T) {
+	t.Setenv("FLY_FLAPS_BASE_URL", "https://example.test:8443/base?base=1#base")
+	ctx := context.Background()
+	client, err := NewWithOptions(ctx, NewClientOpts{})
+	if err != nil {
+		t.Fatalf("NewWithOptions() error = %v", err)
+	}
+
+	req, err := client.NewRequest(ctx, http.MethodGet, "/apps/a%2Fb/machines/../metadata/.?key=a%26b", nil, nil)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	const want = "https://example.test:8443/v1/apps/a%2Fb/machines/../metadata/.?key=a%26b"
+	if got := req.URL.String(); got != want {
+		t.Errorf("request URL = %q, want %q", got, want)
 	}
 }
 
@@ -572,5 +591,59 @@ func TestPeerInternalResetAttemptLimits(t *testing.T) {
 				t.Fatalf("%s: attempts=%d, error=%v", tc.method, calls.Load(), err)
 			}
 		})
+	}
+}
+
+func TestExecDoesNotRepeatCommandAfterGatewayFailure(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					w.WriteHeader(status)
+					fmt.Fprint(w, `{"error":"gateway failed after dispatch"}`)
+					return
+				}
+				fmt.Fprint(w, `{"exit_code":0}`)
+			}))
+			defer server.Close()
+			t.Setenv("FLY_FLAPS_BASE_URL", server.URL)
+			ctx := context.Background()
+			c, err := NewWithOptions(ctx, NewClientOpts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.Exec(ctx, "app", "machine", &fly.MachineExecRequest{Cmd: "test"})
+			var apiErr *FlapsError
+			if !errors.As(err, &apiErr) || apiErr.ResponseStatusCode != status || calls.Load() != 1 {
+				t.Fatalf("Exec returned %v after %d requests, want HTTP %d after one request", err, calls.Load(), status)
+			}
+		})
+	}
+}
+
+func TestGetPlacementsRecoversFromPeerReset(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request GetPlacementsRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Org != "example" || request.Region != "lax" || request.Count != 2 {
+			t.Errorf("invalid placement request: %+v, %v", request, err)
+		}
+		if calls.Add(1) == 1 {
+			panic(http.ErrAbortHandler)
+		}
+		fmt.Fprint(w, `{"Regions":[{"Region":"lax","Count":2}]}`)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	t.Setenv("FLY_FLAPS_BASE_URL", server.URL)
+	client, err := NewWithOptions(t.Context(), NewClientOpts{Transport: server.Client().Transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.GetPlacements(t.Context(), &GetPlacementsRequest{Org: "example", Region: "lax", Count: 2})
+	if err != nil || len(got) != 1 || got[0].Region != "lax" || got[0].Count != 2 || calls.Load() != 2 {
+		t.Fatalf("placements=%v attempts=%d err=%v", got, calls.Load(), err)
 	}
 }

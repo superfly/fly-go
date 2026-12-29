@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: "go.mod"
-      - uses: j178/prek-action@v3.1.1
+      - uses: j178/prek-action@v3.1.3
         with:
           extra-args: --all-files --stage=manual
 
@@ -35,7 +35,7 @@ jobs:
         with:
           go-version-file: "go.mod"
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9.3.0
+        uses: golangci/golangci-lint-action@v10.0.0
         with:
           # Keep golangci-lint version insync with .pre-commit-config.yaml
           version: v2.12.2

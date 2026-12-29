@@ -85,6 +85,20 @@ func (f *Client) GetCertificate(ctx context.Context, appName, hostname string) (
 	return out, nil
 }
 
+// Changes a hostname's settings, such as the key types of its Fly-managed certificates.
+// If the current certificates have other key types, new ones are requested.
+func (f *Client) UpdateCertificate(ctx context.Context, appName, hostname string, req fly.UpdateCertificateRequest) (*fly.CertificateDetailResponse, error) {
+	ctx = contextWithAction(ctx, certificateUpdate)
+
+	out := new(fly.CertificateDetailResponse)
+	endpoint := fmt.Sprintf("/%s", url.PathEscape(hostname))
+	if err := f.sendRequestCertificates(ctx, appName, http.MethodPatch, endpoint, req, out, nil); err != nil {
+		return nil, fmt.Errorf("failed to update certificate: %w", err)
+	}
+
+	return out, nil
+}
+
 // Triggers DNS validation + ACME issuance if required.
 func (f *Client) CheckCertificate(ctx context.Context, appName, hostname string) (*fly.CertificateDetailResponse, error) {
 	ctx = contextWithAction(ctx, certificateCheck)

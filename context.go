@@ -17,15 +17,11 @@ func WithAuthorizationHeader(ctx context.Context, hdr string) context.Context {
 	return context.WithValue(ctx, contextKeyAuthorization, hdr)
 }
 
-// WithSensitiveResponseBody marks the request's response body as containing
-// secrets (e.g. credentials) so debug logging must not record it.
+// WithSensitiveResponseBody is retained for source compatibility.
+//
+// Deprecated: response bodies are no longer written to debug logs.
 func WithSensitiveResponseBody(ctx context.Context) context.Context {
 	return context.WithValue(ctx, contextKeySensitiveResponse, true)
-}
-
-func hasSensitiveResponseBody(ctx context.Context) bool {
-	v, _ := ctx.Value(contextKeySensitiveResponse).(bool)
-	return v
 }
 
 // WithoutHTTPRetries disables the shared transport's automatic retries

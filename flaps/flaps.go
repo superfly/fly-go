@@ -18,7 +18,7 @@ import (
 	"github.com/cenkalti/backoff/v4"
 	"github.com/superfly/client-signals/go"
 	fly "github.com/superfly/fly-go"
-	"github.com/superfly/fly-go/internal/errno"
+	"github.com/superfly/fly-go/internal/httpretry"
 	"github.com/superfly/fly-go/internal/tracing"
 	"github.com/superfly/fly-go/tokens"
 	"github.com/superfly/macaroon"
@@ -28,7 +28,10 @@ import (
 	"golang.org/x/net/http2"
 )
 
-const headerFlyRequestId = "fly-request-id"
+const (
+	headerFlyRequestId = "fly-request-id"
+	maxRequestRetries  = 2
+)
 
 type Client struct {
 	baseUrl            *url.URL
@@ -139,7 +142,7 @@ func (f *Client) _sendRequest(ctx context.Context, method, endpoint string, in, 
 }
 
 // A nonzero expectedStatus requires that exact response before decoding out.
-func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint string, in, out interface{}, headers map[string][]string, expectedStatus int) error {
+func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint string, in, out interface{}, headers map[string][]string, expectedStatus int, attrs ...attribute.KeyValue) error {
 	actionName := snakeCase(actionFromContext(ctx).String())
 	var caveats []string
 	caveatNames, err := f.getCaveatNames()
@@ -153,38 +156,60 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 		attribute.String("request.method", method),
 		attribute.String("request.machine_id", machineIDFromContext(ctx)),
 		attribute.StringSlice("request.caveats", caveats),
-	))
+	), trace.WithAttributes(attrs...))
 	defer span.End()
 
-	// timing := instrument.Flaps.Begin()
-	// defer timing.End()
+	var policy backoff.BackOff = &backoff.StopBackOff{}
+	// The placements POST simulates placement without creating Machines.
+	canRetry := method == http.MethodGet || (method == http.MethodPost && endpoint == "/platform/placements")
+	if canRetry {
+		b := backoff.NewExponentialBackOff()
+		b.InitialInterval = 100 * time.Millisecond
+		b.MaxInterval = 500 * time.Millisecond
+		b.RandomizationFactor = 0.5
+		policy = backoff.WithMaxRetries(b, maxRequestRetries)
+	}
 
 	var sendErr error
+	var attempts int
+	var reason string
 	attempt := func() error {
-		resp, err := f.do(ctx, method, endpoint, in, headers) //nolint:bodyclose // consumeResponse closes it
-		sendErr = err
-		var retry bool
-		if err == nil {
-			retry, err = consumeResponse(span, resp, out, expectedStatus)
-		} else {
-			retry = errors.Is(err, errno.ErrConnectionRefused) || errors.Is(err, errno.ErrConnectionReset) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || isPeerInternalReset(err)
+		attempts++
+		attemptCtx := ctx
+		var observation *attemptTrace
+		if canRetry && span.IsRecording() {
+			observation = &attemptTrace{start: time.Now()}
+			attemptCtx = observation.withTrace(ctx)
 		}
-		if err != nil && !retry {
+		// Each Flaps retry starts a new HTTP request with a fresh attempt index.
+		if attempts > 1 {
+			attemptCtx = httpretry.WithFlapsRetry(attemptCtx)
+		}
+		resp, err := f.do(attemptCtx, method, endpoint, in, headers) //nolint:bodyclose // consumeResponse closes it
+		sendErr = err
+		if err == nil {
+			var retry bool
+			retry, err = consumeResponse(span, resp, out, expectedStatus)
+			reason = ""
+			if retry {
+				reason = "http2_peer_reset"
+			}
+		} else {
+			reason = retryReason(err)
+		}
+		if observation != nil && (err != nil || attempts > 1) {
+			observation.record(span, attempts, reason, err, sendErr == nil)
+		}
+		if err != nil && reason == "" {
 			return backoff.Permanent(err)
 		}
 
 		return err
 	}
-
-	var policy backoff.BackOff = &backoff.StopBackOff{}
-	if method == http.MethodGet {
-		b := backoff.NewExponentialBackOff()
-		b.InitialInterval = 100 * time.Millisecond
-		b.MaxInterval = 500 * time.Millisecond
-		b.RandomizationFactor = 0.5
-		policy = backoff.WithMaxRetries(b, 2)
-	}
 	err = backoff.Retry(attempt, backoff.WithContext(policy, ctx))
+	if canRetry && span.IsRecording() {
+		recordRetryOutcome(ctx, span, attempts, reason, err)
+	}
 	if sendErr != nil {
 		tracing.RecordError(span, err, "failed to do request")
 	}
@@ -272,19 +297,22 @@ func (f *Client) do(ctx context.Context, method, endpoint string, in interface{}
 }
 
 func (f *Client) urlFromBaseUrl(pathAndQueryString string) (*url.URL, error) {
-	newUrl := *f.baseUrl // this does a copy: https://github.com/golang/go/issues/38351#issue-597797864
-	newPath, err := url.Parse(pathAndQueryString)
+	endpoint, err := url.Parse(pathAndQueryString)
 	if err != nil {
 		return nil, fmt.Errorf("failed parsing flaps path '%s' with error: %w", pathAndQueryString, err)
 	}
 
-	return newUrl.ResolveReference(&url.URL{
-		Path:     newPath.Path,
-		RawPath:  newPath.RawPath,
-		RawQuery: newPath.RawQuery,
-	}), nil
+	return &url.URL{
+		Scheme:   f.baseUrl.Scheme,
+		Host:     f.baseUrl.Host,
+		User:     f.baseUrl.User,
+		Path:     endpoint.Path,
+		RawPath:  endpoint.RawPath,
+		RawQuery: endpoint.RawQuery,
+	}, nil
 }
 
+// NewRequest builds a request for an already escaped API path, including any query string.
 func (f *Client) NewRequest(ctx context.Context, method, path string, in interface{}, headers map[string][]string) (*http.Request, error) {
 	var body io.Reader
 

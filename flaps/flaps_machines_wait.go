@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/google/go-querystring/query"
@@ -52,7 +53,7 @@ func WithWaitFromEventID(fromEventID string) WaitOption {
 }
 
 func (f *Client) Wait(ctx context.Context, appName string, machineID string, waitOpts ...WaitOption) (err error) {
-	waitEndpoint := fmt.Sprintf("/%s/wait", machineID)
+	waitEndpoint := fmt.Sprintf("/%s/wait", url.PathEscape(machineID))
 
 	opts := waitOptions{
 		timeout: proxyTimeoutThreshold,

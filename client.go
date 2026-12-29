@@ -238,6 +238,9 @@ func NewClientFromOptions(opts ClientOptions) *Client {
 	transport := opts.Transport
 	if transport == nil {
 		transport = &Transport{}
+	} else {
+		transportCopy := *transport
+		transport = &transportCopy
 	}
 	transport.setDefaults(&opts)
 

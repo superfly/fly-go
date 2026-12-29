@@ -822,6 +822,7 @@ func TestRestoreManagedPostgresClusterFromBackup(t *testing.T) {
 	cluster, err := client.RestoreManagedPostgresCluster(context.Background(), "mpg-source", RestoreManagedPostgresClusterRequest{
 		BackupID: "20260601-120000F",
 		Name:     "restored-db",
+		Region:   "iad",
 	})
 	if err != nil {
 		t.Fatalf("RestoreManagedPostgresCluster() error = %v", err)
@@ -846,6 +847,9 @@ func TestRestoreManagedPostgresClusterFromBackup(t *testing.T) {
 	}
 	if got, want := sent["name"], "restored-db"; got != want {
 		t.Fatalf("sent name = %v, want %q", got, want)
+	}
+	if got, want := sent["region"], "iad"; got != want {
+		t.Fatalf("sent region = %v, want %q", got, want)
 	}
 	if _, ok := sent["pitr_time"]; ok {
 		t.Fatalf("pitr_time unexpectedly present in request: %s", body)
@@ -884,6 +888,9 @@ func TestRestoreManagedPostgresClusterToPointInTime(t *testing.T) {
 	}
 	if _, ok := sent["backup_id"]; ok {
 		t.Fatalf("backup_id unexpectedly present in request: %s", body)
+	}
+	if _, ok := sent["region"]; ok {
+		t.Fatalf("region unexpectedly present in request: %s", body)
 	}
 	if _, ok := sent["name"]; ok {
 		t.Fatalf("name unexpectedly present in request: %s", body)
@@ -1595,7 +1602,7 @@ func TestManagedPostgresAttachmentsPreserveNonNotFoundErrors(t *testing.T) {
 
 const nonSensitiveClusterBody = `{"data":{"id":"mpg-123","name":"MARKER_NOT_SENSITIVE","status":"ready","region":"iad","plan":"basic","disk_size_gb":0,"cpus":0,"cpu_kind":"","memory_mb":0,"replicas":0,"pg_major_version":"","postgis_enabled":false,"endpoints":{"primary":{"direct":{"host":"","port":0},"pooler":{"host":"","port":0}}},"organization":{"name":"","slug":""},"created_at":"","attached_apps":[]}}`
 
-func TestManagedPostgresCredentialResponsesAreRedactedFromLogs(t *testing.T) {
+func TestManagedPostgresCredentialResponsesAreNotLogged(t *testing.T) {
 	tests := []struct {
 		name   string
 		body   string
@@ -1643,27 +1650,21 @@ func TestManagedPostgresCredentialResponsesAreRedactedFromLogs(t *testing.T) {
 				t.Fatalf("decoded value = %q, want %q", got, tt.secret)
 			}
 
-			var secretLogged, redactedLogged bool
+			var secretLogged bool
 			for _, line := range logger.lines {
 				if strings.Contains(line, tt.secret) {
 					secretLogged = true
 				}
-				if strings.Contains(line, "redacted") {
-					redactedLogged = true
-				}
 			}
 
 			if secretLogged {
-				t.Fatalf("secret %q was logged, want redacted", tt.secret)
-			}
-			if !redactedLogged {
-				t.Fatalf("expected redaction message in logs, got: %v", logger.lines)
+				t.Fatalf("secret %q was logged", tt.secret)
 			}
 		})
 	}
 }
 
-func TestManagedPostgresRotatePasswordErrorBodyIsNotRedacted(t *testing.T) {
+func TestManagedPostgresRotatePasswordErrorBodyIsNotLogged(t *testing.T) {
 	logger := &fakeLogger{}
 	transport := &managedPostgresRoundTripper{
 		statusCode: http.StatusUnprocessableEntity,
@@ -1684,21 +1685,15 @@ func TestManagedPostgresRotatePasswordErrorBodyIsNotRedacted(t *testing.T) {
 		t.Fatalf("RotateManagedPostgresUserPassword() expected error, got nil")
 	}
 
-	var markerLogged, redactedLogged bool
+	var markerLogged bool
 	for _, line := range logger.lines {
 		if strings.Contains(line, "ROTATE_VALIDATION_MARKER") {
 			markerLogged = true
 		}
-		if strings.Contains(line, "redacted") {
-			redactedLogged = true
-		}
 	}
 
-	if !markerLogged {
-		t.Fatalf("error body marker not logged (should be visible, not redacted), got: %v", logger.lines)
-	}
-	if redactedLogged {
-		t.Fatalf("error body was redacted, want it visible: %v", logger.lines)
+	if markerLogged {
+		t.Fatalf("error body marker was logged: %v", logger.lines)
 	}
 }
 

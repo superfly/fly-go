@@ -66,6 +66,7 @@ const (
 	certificateDelete
 	certificateDeleteACME
 	certificateDeleteCustom
+	certificateUpdate
 	managedPostgresCreate
 	managedPostgresGet
 	managedPostgresUserCredentialsGet

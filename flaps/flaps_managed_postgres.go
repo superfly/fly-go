@@ -214,11 +214,12 @@ type CreateManagedPostgresBackupRequest struct {
 
 // RestoreManagedPostgresClusterRequest is the body for
 // POST /v1/postgres/:id/restore. Exactly one of BackupID or PITRTime is
-// required by the API; Name is optional.
+// required by the API; Name and Region are optional.
 type RestoreManagedPostgresClusterRequest struct {
 	BackupID string `json:"backup_id,omitempty"`
 	PITRTime string `json:"pitr_time,omitempty"`
 	Name     string `json:"name,omitempty"`
+	Region   string `json:"region,omitempty"`
 }
 
 // ForkManagedPostgresClusterRequest is the body for
@@ -431,7 +432,6 @@ func (f *Client) DeleteManagedPostgresCluster(ctx context.Context, id string) er
 
 func (f *Client) GetManagedPostgresUserCredentials(ctx context.Context, id, username string) (ManagedPostgresUserCredentials, error) {
 	ctx = contextWithAction(ctx, managedPostgresUserCredentialsGet)
-	ctx = fly.WithSensitiveResponseBody(ctx)
 
 	endpoint := fmt.Sprintf("/postgres/%s/users/%s/credentials", url.PathEscape(id), url.PathEscape(username))
 
@@ -482,7 +482,6 @@ func (f *Client) UpdateManagedPostgresUserRole(ctx context.Context, id, username
 
 func (f *Client) RotateManagedPostgresUserPassword(ctx context.Context, id, username string, req RotateManagedPostgresUserPasswordRequest) (ManagedPostgresUserCredentials, error) {
 	ctx = contextWithAction(ctx, managedPostgresUserRotatePassword)
-	ctx = fly.WithSensitiveResponseBody(ctx)
 	ctx = fly.WithoutHTTPRetries(ctx)
 
 	endpoint := fmt.Sprintf("/postgres/%s/users/%s/rotate_password", url.PathEscape(id), url.PathEscape(username))

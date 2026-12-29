@@ -13,6 +13,7 @@ import (
 	genq "github.com/Khan/genqlient/graphql"
 	"github.com/superfly/client-signals/go"
 	"github.com/superfly/fly-go/internal/errno"
+	"github.com/superfly/fly-go/tokens"
 	"github.com/superfly/graphql"
 )
 
@@ -118,6 +119,207 @@ func (c *captureTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		Body:       io.NopCloser(strings.NewReader("{}")),
 		Header:     make(http.Header),
 	}, nil
+}
+
+type recordedRequest struct {
+	path          string
+	authorization string
+	userAgent     string
+	forceRegion   string
+	forceTrace    string
+}
+
+type recordingTripper struct {
+	mu       sync.Mutex
+	requests []recordedRequest
+}
+
+func (r *recordingTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	r.requests = append(r.requests, recordedRequest{
+		path:          req.URL.Path,
+		authorization: req.Header.Get("Authorization"),
+		userAgent:     req.Header.Get("User-Agent"),
+		forceRegion:   req.Header.Get("Fly-Force-Region"),
+		forceTrace:    req.Header.Get("Fly-Force-Trace"),
+	})
+	r.mu.Unlock()
+
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(`{"data":{}}`)),
+		Header:     make(http.Header),
+	}, nil
+}
+
+func (r *recordingTripper) snapshot() []recordedRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]recordedRequest(nil), r.requests...)
+}
+
+func runTestGraphQLRequest(t *testing.T, client *Client) {
+	t.Helper()
+	if _, err := client.Run(client.NewRequest("query Viewer { viewer { id } }")); err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+}
+
+func runTestGenqlientRequest(t *testing.T, client *Client) {
+	t.Helper()
+	req := &genq.Request{Query: "query Viewer { viewer { id } }"}
+	resp := &genq.Response{Data: &struct{}{}}
+	if err := client.GenqClient().MakeRequest(t.Context(), req, resp); err != nil {
+		t.Fatalf("MakeRequest returned error: %v", err)
+	}
+}
+
+func TestNewClientFromOptions_ReusedTransportKeepsCredentialsPerClient(t *testing.T) {
+	recorder := &recordingTripper{}
+	shared := &Transport{
+		UnderlyingTransport: recorder,
+		UserAgent:           "custom/1.0",
+		EnableDebugTrace:    true,
+		FlyForceRegion:      "iad",
+	}
+
+	first := NewClientFromOptions(ClientOptions{
+		AccessToken:      "oauth_first",
+		BaseURL:          "http://example.test/first",
+		Transport:        shared,
+		EnableDebugTrace: BoolPointer(true),
+	})
+	second := NewClientFromOptions(ClientOptions{
+		Tokens:           tokens.Parse("oauth_second"),
+		BaseURL:          "http://example.test/second",
+		Transport:        shared,
+		EnableDebugTrace: BoolPointer(true),
+	})
+
+	runTestGraphQLRequest(t, first)
+	runTestGraphQLRequest(t, second)
+	runTestGenqlientRequest(t, second)
+
+	requests := recorder.snapshot()
+	if len(requests) != 3 {
+		t.Fatalf("recorded %d requests, want 3", len(requests))
+	}
+	for i, want := range []recordedRequest{
+		{path: "/first/graphql", authorization: "Bearer oauth_first"},
+		{path: "/second/graphql", authorization: "Bearer oauth_second"},
+		{path: "/second/graphql", authorization: "Bearer oauth_second"},
+	} {
+		got := requests[i]
+		if got.path != want.path || got.authorization != want.authorization {
+			t.Errorf("request %d = path %q authorization %q, want path %q authorization %q", i, got.path, got.authorization, want.path, want.authorization)
+		}
+		if got.userAgent != "custom/1.0" || got.forceRegion != "iad" || got.forceTrace != "true" {
+			t.Errorf("request %d lost custom transport settings: %+v", i, got)
+		}
+	}
+	if shared.Tokens != nil {
+		t.Fatal("NewClientFromOptions stored client credentials on the caller's transport")
+	}
+}
+
+func TestNewClientFromOptions_ReusedTransportKeepsCredentialsPerClientConcurrently(t *testing.T) {
+	recorder := &recordingTripper{}
+	shared := &Transport{UnderlyingTransport: recorder}
+	clients := []*Client{
+		NewClientFromOptions(ClientOptions{AccessToken: "oauth_first", BaseURL: "http://example.test/first", Transport: shared}),
+		NewClientFromOptions(ClientOptions{AccessToken: "oauth_second", BaseURL: "http://example.test/second", Transport: shared}),
+	}
+
+	const requestsPerClient = 25
+	var wg sync.WaitGroup
+	for _, client := range clients {
+		client := client
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range requestsPerClient {
+				runTestGraphQLRequest(t, client)
+			}
+		}()
+	}
+	wg.Wait()
+
+	requests := recorder.snapshot()
+	if len(requests) != len(clients)*requestsPerClient {
+		t.Fatalf("recorded %d requests, want %d", len(requests), len(clients)*requestsPerClient)
+	}
+	for i, req := range requests {
+		want := map[string]string{
+			"/first/graphql":  "Bearer oauth_first",
+			"/second/graphql": "Bearer oauth_second",
+		}[req.path]
+		if want == "" {
+			t.Errorf("request %d used unexpected path %q", i, req.path)
+		} else if req.authorization != want {
+			t.Errorf("request %d to %q used authorization %q, want %q", i, req.path, req.authorization, want)
+		}
+	}
+}
+
+func TestNewClientFromOptions_PreservesTransportCredentialPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		transport *Transport
+	}{
+		{name: "Tokens", transport: &Transport{Tokens: tokens.Parse("oauth_transport")}},
+		{name: "deprecated Token", transport: &Transport{Token: "oauth_transport"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := &recordingTripper{}
+			tc.transport.UnderlyingTransport = recorder
+			client := NewClientFromOptions(ClientOptions{
+				AccessToken: "oauth_options",
+				BaseURL:     "http://example.test",
+				Transport:   tc.transport,
+			})
+
+			runTestGraphQLRequest(t, client)
+
+			requests := recorder.snapshot()
+			if got, want := requests[0].authorization, "Bearer oauth_transport"; got != want {
+				t.Fatalf("Authorization = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestNewClientFromOptions_EmptyCredentialsStayEmpty(t *testing.T) {
+	recorder := &recordingTripper{}
+	client := NewClientFromOptions(ClientOptions{
+		BaseURL:   "http://example.test",
+		Transport: &Transport{UnderlyingTransport: recorder},
+	})
+
+	runTestGraphQLRequest(t, client)
+
+	requests := recorder.snapshot()
+	if got, want := requests[0].authorization, "Bearer "; got != want {
+		t.Fatalf("Authorization = %q, want %q", got, want)
+	}
+}
+
+func TestNewClient_SendsItsCredentials(t *testing.T) {
+	recorder := &recordingTripper{}
+	previousBaseURL, previousTransport := baseURL, defaultTransport
+	t.Cleanup(func() {
+		baseURL = previousBaseURL
+		defaultTransport = previousTransport
+	})
+	SetBaseURL("http://example.test")
+	SetTransport(recorder)
+
+	client := NewClient("oauth_client", "test", "1.0", nil)
+	runTestGraphQLRequest(t, client)
+
+	requests := recorder.snapshot()
+	if got, want := requests[0].authorization, "Bearer oauth_client"; got != want {
+		t.Fatalf("Authorization = %q, want %q", got, want)
+	}
 }
 
 func TestTransportRoundTrip_DoesNotSetFlyForceInstanceIDHeader(t *testing.T) {
