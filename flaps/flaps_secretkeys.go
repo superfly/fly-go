@@ -23,7 +23,7 @@ func (f *Client) ListSecretKeys(ctx context.Context, appName string, version *ui
 
 	qs := url.Values{}
 	if version != nil {
-		qs.Set("version", fmt.Sprintf("%d", *version))
+		qs.Set("min_version", fmt.Sprintf("%d", *version))
 	}
 
 	out := fly.ListSecretKeysResp{}
@@ -39,7 +39,7 @@ func (f *Client) GetSecretKey(ctx context.Context, appName, name string, version
 
 	qs := url.Values{}
 	if version != nil {
-		qs.Set("version", fmt.Sprintf("%d", *version))
+		qs.Set("min_version", fmt.Sprintf("%d", *version))
 	}
 
 	path := fmt.Sprintf("/%s", url.PathEscape(name))
@@ -93,7 +93,7 @@ func (f *Client) EncryptSecretKey(ctx context.Context, appName, name string, pla
 
 	qs := url.Values{}
 	if version != nil {
-		qs.Set("version", fmt.Sprintf("%d", *version))
+		qs.Set("min_version", fmt.Sprintf("%d", *version))
 	}
 
 	path := fmt.Sprintf("/%s/encrypt", url.PathEscape(name))
@@ -111,7 +111,7 @@ func (f *Client) DecryptSecretKey(ctx context.Context, appName, name string, cip
 
 	qs := url.Values{}
 	if version != nil {
-		qs.Set("version", fmt.Sprintf("%d", *version))
+		qs.Set("min_version", fmt.Sprintf("%d", *version))
 	}
 
 	path := fmt.Sprintf("/%s/decrypt", url.PathEscape(name))
@@ -129,7 +129,7 @@ func (f *Client) SignSecretKey(ctx context.Context, appName, name string, plaint
 
 	qs := url.Values{}
 	if version != nil {
-		qs.Set("version", fmt.Sprintf("%d", *version))
+		qs.Set("min_version", fmt.Sprintf("%d", *version))
 	}
 
 	path := fmt.Sprintf("/%s/sign", url.PathEscape(name))
@@ -147,7 +147,7 @@ func (f *Client) VerifySecretKey(ctx context.Context, appName, name string, plai
 
 	qs := url.Values{}
 	if version != nil {
-		qs.Set("version", fmt.Sprintf("%d", *version))
+		qs.Set("min_version", fmt.Sprintf("%d", *version))
 	}
 
 	path := fmt.Sprintf("/%s/verify", url.PathEscape(name))
