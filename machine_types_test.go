@@ -256,6 +256,24 @@ func TestMachineMostRecentStartTimeAfterLaunch(t *testing.T) {
 				{Type: "exit", Timestamp: time01.UnixMilli()},
 			}},
 		},
+		{
+			name: "launch, start, exit, start", expected: time99,
+			machine: &Machine{Events: []*MachineEvent{
+				{Type: "start", Timestamp: time99.UnixMilli()},
+				{Type: "exit", Timestamp: time17.UnixMilli()},
+				{Type: "start", Timestamp: time05.UnixMilli()},
+				{Type: "launch", Timestamp: time01.UnixMilli()},
+			}},
+		},
+		{
+			name: "launch, exit, start, exit", expectedErr: true,
+			machine: &Machine{Events: []*MachineEvent{
+				{Type: "exit", Timestamp: time99.UnixMilli()},
+				{Type: "start", Timestamp: time17.UnixMilli()},
+				{Type: "exit", Timestamp: time05.UnixMilli()},
+				{Type: "launch", Timestamp: time01.UnixMilli()},
+			}},
+		},
 	}
 	for _, testCase := range cases {
 		actual, err := testCase.machine.MostRecentStartTimeAfterLaunch()
