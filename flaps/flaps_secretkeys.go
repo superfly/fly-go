@@ -11,7 +11,7 @@ import (
 
 func (f *Client) sendRequestSecretKeys(ctx context.Context, appName, method, endpoint string, in, out any, qs url.Values, headers map[string][]string) error {
 	endpoint = fmt.Sprintf("/apps/%s/secretkeys%s", url.PathEscape(appName), endpoint)
-	if qs != nil {
+	if len(qs) > 0 {
 		endpoint += "?" + qs.Encode()
 	}
 
@@ -21,7 +21,7 @@ func (f *Client) sendRequestSecretKeys(ctx context.Context, appName, method, end
 func (f *Client) ListSecretKeys(ctx context.Context, appName string, version *uint64) ([]fly.SecretKey, error) {
 	ctx = contextWithAction(ctx, secretkeysList)
 
-	var qs url.Values
+	qs := url.Values{}
 	if version != nil {
 		qs.Set("version", fmt.Sprintf("%d", *version))
 	}
@@ -37,7 +37,7 @@ func (f *Client) ListSecretKeys(ctx context.Context, appName string, version *ui
 func (f *Client) GetSecretKey(ctx context.Context, appName, name string, version *uint64) (*fly.SecretKey, error) {
 	ctx = contextWithAction(ctx, secretkeyGet)
 
-	var qs url.Values
+	qs := url.Values{}
 	if version != nil {
 		qs.Set("version", fmt.Sprintf("%d", *version))
 	}
@@ -91,7 +91,7 @@ func (f *Client) DeleteSecretKey(ctx context.Context, appName, name string) erro
 func (f *Client) EncryptSecretKey(ctx context.Context, appName, name string, plaintext, assoc []byte, version *uint64) (*fly.EncryptSecretKeyResp, error) {
 	ctx = contextWithAction(ctx, secretkeyEncrypt)
 
-	var qs url.Values
+	qs := url.Values{}
 	if version != nil {
 		qs.Set("version", fmt.Sprintf("%d", *version))
 	}
@@ -109,7 +109,7 @@ func (f *Client) EncryptSecretKey(ctx context.Context, appName, name string, pla
 func (f *Client) DecryptSecretKey(ctx context.Context, appName, name string, ciphertext, assoc []byte, version *uint64) (*fly.DecryptSecretKeyResp, error) {
 	ctx = contextWithAction(ctx, secretkeyDecrypt)
 
-	var qs url.Values
+	qs := url.Values{}
 	if version != nil {
 		qs.Set("version", fmt.Sprintf("%d", *version))
 	}
@@ -127,7 +127,7 @@ func (f *Client) DecryptSecretKey(ctx context.Context, appName, name string, cip
 func (f *Client) SignSecretKey(ctx context.Context, appName, name string, plaintext []byte, version *uint64) (*fly.SignSecretKeyResp, error) {
 	ctx = contextWithAction(ctx, secretkeySign)
 
-	var qs url.Values
+	qs := url.Values{}
 	if version != nil {
 		qs.Set("version", fmt.Sprintf("%d", *version))
 	}
@@ -145,7 +145,7 @@ func (f *Client) SignSecretKey(ctx context.Context, appName, name string, plaint
 func (f *Client) VerifySecretKey(ctx context.Context, appName, name string, plaintext, sig []byte, version *uint64) error {
 	ctx = contextWithAction(ctx, secretkeyVerify)
 
-	var qs url.Values
+	qs := url.Values{}
 	if version != nil {
 		qs.Set("version", fmt.Sprintf("%d", *version))
 	}
