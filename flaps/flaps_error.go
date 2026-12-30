@@ -53,7 +53,7 @@ func (fe *FlapsError) Suggestion() string {
 	case unknown:
 		return ""
 	case regionOOCapacity:
-		// TODO(billy): once we have support for 'backup regions', suggest creating adding those (or eveven better, just do it automatically)
+		// TODO(billy): once we have support for 'backup regions', suggest adding those (or even better, just do it automatically)
 		return "Try choosing a different region for machine creation"
 	case volumePlacementCapacity:
 		return "The host holding this machine's volume is out of resources. Fork the volume to place it on another host."

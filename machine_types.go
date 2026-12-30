@@ -67,7 +67,7 @@ type Machine struct {
 	ContainerStatuses []*ContainerStatus    `json:"containers,omitempty"`
 
 	// When `host_status` isn't "ok", the config can't be fully retrieved and has to be rebuilt from multiple sources
-	// to form an partial configuration, not suitable to clone or recreate the original machine
+	// to form a partial configuration, not suitable to clone or recreate the original machine
 	IncompleteConfig *MachineConfig `toml:"incomplete_config,omitempty" json:"incomplete_config,omitempty"`
 }
 
@@ -642,7 +642,7 @@ const (
 	MAX_MEMORY_MB_PER_CPU        = 8192
 )
 
-// TODO - Determine if we want allocate max memory allocation, or minimum per # cpus.
+// TODO - Determine if we want to allocate max memory allocation, or minimum per # cpus.
 var MachinePresets map[string]*MachineGuest = map[string]*MachineGuest{
 	"shared-cpu-1x": {CPUKind: "shared", CPUs: 1, MemoryMB: 1 * MIN_MEMORY_MB_PER_SHARED_CPU},
 	"shared-cpu-2x": {CPUKind: "shared", CPUs: 2, MemoryMB: 2 * MIN_MEMORY_MB_PER_SHARED_CPU},
@@ -678,7 +678,7 @@ type MachineMetrics struct {
 type MachineCheckKind string
 
 var (
-	// Informational check. Showed in status, but doesn't cause any actions.
+	// Informational check. Shown in status, but doesn't cause any actions.
 	// Default value for top-level check if kind is not specified.
 	MachineCheckKindInformational MachineCheckKind = "informational"
 	// Readiness check. Failed check causes the machine to be taken out of LB pool
@@ -699,7 +699,7 @@ type MachineCheck struct {
 	Timeout *Duration `toml:"timeout,omitempty" json:"timeout,omitempty" swaggertype:"string" example:"2s"`
 	// The time to wait after a VM starts before checking its health
 	GracePeriod *Duration `toml:"grace_period,omitempty" json:"grace_period,omitempty" swaggertype:"string" example:"1s"`
-	// For http checks, the HTTP method to use to when making the request
+	// For http checks, the HTTP method to use when making the request
 	HTTPMethod *string `toml:"method,omitempty" json:"method,omitempty"`
 	// For http checks, the path to send the request to
 	HTTPPath *string `toml:"path,omitempty" json:"path,omitempty"`
@@ -724,7 +724,7 @@ type MachineServiceCheck struct {
 	Timeout *Duration `toml:"timeout,omitempty" json:"timeout,omitempty" swaggertype:"string" example:"2s"`
 	// The time to wait after a VM starts before checking its health
 	GracePeriod *Duration `toml:"grace_period,omitempty" json:"grace_period,omitempty" swaggertype:"string" example:"1s"`
-	// For http checks, the HTTP method to use to when making the request
+	// For http checks, the HTTP method to use when making the request
 	HTTPMethod *string `toml:"method,omitempty" json:"method,omitempty"`
 	// For http checks, the path to send the request to
 	HTTPPath *string `toml:"path,omitempty" json:"path,omitempty"`
@@ -991,7 +991,7 @@ type MachineConfig struct {
 	// Containers are a list of containers that will run in the machine, each from its own image.
 	Containers []*ContainerConfig `toml:"containers,omitempty" json:"containers,omitempty"`
 
-	// Volumes describe the set of volumes that can be attached to the machine. Used in conjuction
+	// Volumes describe the set of volumes that can be attached to the machine. Used in conjunction
 	// with containers
 	Volumes []*VolumeConfig `toml:"volumes,omitempty" json:"volumes,omitempty"`
 
@@ -1269,7 +1269,7 @@ type ContainerHealthcheck struct {
 	Interval int64 `toml:"interval,omitempty" json:"interval,omitempty"`
 	// The time in seconds to wait after a container starts before checking its health.
 	GracePeriod int64 `toml:"grace_period,omitempty" json:"grace_period,omitempty"`
-	// The number of times the check must succeeed before considering the container healthy.
+	// The number of times the check must succeed before considering the container healthy.
 	SuccessThreshold int32 `toml:"success_threshold,omitempty" json:"success_threshold,omitempty"`
 	// The number of times the check must fail before considering the container unhealthy.
 	FailureThreshold int32 `toml:"failure_threshold,omitempty" json:"failure_threshold,omitempty"`
@@ -1286,7 +1286,7 @@ type ContainerHealthcheck struct {
 type HTTPHealthcheck struct {
 	// The port to connect to, often the same as internal_port
 	Port int32 `toml:"port" json:"port"`
-	// The HTTP method to use to when making the request
+	// The HTTP method to use when making the request
 	Method string `toml:"method,omitempty" json:"method,omitempty"`
 	// The path to send the request to
 	Path string `toml:"path,omitempty" json:"path,omitempty"`

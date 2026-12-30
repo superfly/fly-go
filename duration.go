@@ -76,7 +76,7 @@ func ParseDuration(v any) (*Duration, error) {
 
 // MustParseDuration is like ParseDuration but panics if the expression cannot be parsed.
 // It simplifies safe initialization of global variables holding durations
-// Same idea than regexp.MustCompile
+// Same idea as regexp.MustCompile
 func MustParseDuration(v any) *Duration {
 	d, err := ParseDuration(v)
 	if err != nil {

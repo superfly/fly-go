@@ -75,7 +75,7 @@ mutation($input: AddWireGuardPeerInput!) {
 
 	if os.Getenv("WG_NATS") != "" {
 		nats = true
-		fmt.Printf("Creating wiregard peer via NATS")
+		fmt.Printf("Creating wireguard peer via NATS")
 	}
 
 	inputs := map[string]any{

@@ -45,7 +45,7 @@ type CreateVolumeRequest struct {
 	AutoBackupEnabled *bool  `json:"auto_backup_enabled"`
 
 	// FSType sets the filesystem of this volume. The valid values are "ext4" and "raw".
-	// Not setting the value results "ext4".
+	// Not setting the value results in "ext4".
 	FSType *string `json:"fstype"`
 
 	// restore from snapshot

@@ -15,7 +15,7 @@ repos:
       - id: go-mod-tidy
 
   # NOTE: This pre-commit hook is ignored when running on Github Workflow
-  # because goalngci-lint github action is much more useful than the pre-commit action.
+  # because golangci-lint github action is much more useful than the pre-commit action.
   # The trick is to run github action only for "manual" hook stage
   - repo: https://github.com/golangci/golangci-lint
     # Keep golangci-lint version in sync with .github/workflows/checks.yml
