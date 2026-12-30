@@ -116,7 +116,7 @@ func SetBaseURL(url string) {
 	baseURL = url
 }
 
-// SetErrorLog - Sets whether errors should be loddes
+// SetErrorLog - Sets whether errors should be logged
 func SetErrorLog(log bool) {
 	errorLog = log
 }
