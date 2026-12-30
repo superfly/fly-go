@@ -113,8 +113,9 @@ const (
 	ManagedPostgresUserRoleWriter      ManagedPostgresUserRole = "writer"
 	ManagedPostgresUserRoleReader      ManagedPostgresUserRole = "reader"
 	// ManagedPostgresUserRoleCustom grants nothing by itself. Give the user
-	// access with SetManagedPostgresAccess, a customer role or SQL. It is
-	// the only role that can be limited to databases.
+	// access with SetManagedPostgresAccess, with SQL, or by making it a
+	// member of a ManagedPostgresRole. Only users with this role can be
+	// limited to databases.
 	ManagedPostgresUserRoleCustom ManagedPostgresUserRole = "custom"
 )
 
@@ -123,9 +124,9 @@ const (
 type ManagedPostgresUser struct {
 	Username string                  `json:"username"`
 	Role     ManagedPostgresUserRole `json:"role"`
-	// Roles lists the customer roles the user is a direct member of, sorted
-	// by name in byte order. It is nil when the cluster doesn't report them
-	// yet, and empty when the user is in none.
+	// Roles lists the roles, as in ManagedPostgresRole, that the user is a
+	// direct member of, sorted by name in byte order. It is nil when the
+	// cluster doesn't report them yet, and empty when the user is in none.
 	Roles []string `json:"roles"`
 	// DatabasesLimited is false when the user can reach every database,
 	// including ones created later. Clusters that can't limit users report
@@ -184,15 +185,17 @@ type ManagedPostgresUserList struct {
 	CustomUsersSupported bool
 }
 
-// ManagedPostgresRole is a customer role: a role without login made with
-// CreateManagedPostgresRole or with SQL, not one of the built-in roles.
+// ManagedPostgresRole is a role without login, created with
+// CreateManagedPostgresRole or with SQL, that users and other roles can be
+// members of. The built-in schema_admin, writer and reader roles are not
+// among them.
 type ManagedPostgresRole struct {
 	Name        string `json:"name"`
 	MemberCount int    `json:"member_count"`
 }
 
-// ManagedPostgresRoleList is a cluster's customer roles, and whether roles
-// can be created on the cluster.
+// ManagedPostgresRoleList is a cluster's roles, and whether more can be
+// created on the cluster.
 type ManagedPostgresRoleList struct {
 	// Roles is sorted by name in byte order. It is empty, not nil, when the
 	// cluster has none.
@@ -218,7 +221,7 @@ type managedPostgresRoleMemberRequest struct {
 }
 
 // ManagedPostgresAccessLevel is what a grantee may do with the tables and
-// sequences of a database or a schema.
+// sequences that schema_admin owns in a database or a schema.
 type ManagedPostgresAccessLevel string
 
 const (
@@ -229,11 +232,13 @@ const (
 	ManagedPostgresAccessLevelReadWrite ManagedPostgresAccessLevel = "read_write"
 )
 
-// ManagedPostgresAccess is the access a custom user or a customer role has
-// to one database, or to one schema of it.
+// ManagedPostgresAccess is the access a custom user or a role has to one
+// database, or to one schema of it. It covers only the tables and sequences
+// that schema_admin owns, including ones created later, and none that other
+// roles own.
 type ManagedPostgresAccess struct {
 	Database string `json:"database"`
-	// Schema is nil when the access covers the whole database.
+	// Schema is nil when the access is to the whole database.
 	Schema *string `json:"schema"`
 	// Level is empty when the API sends null, for a level it does not know.
 	Level ManagedPostgresAccessLevel `json:"level"`
@@ -242,7 +247,7 @@ type ManagedPostgresAccess struct {
 // SetManagedPostgresAccessRequest is the body for
 // PUT /v1/postgres/:id/access.
 type SetManagedPostgresAccessRequest struct {
-	// Grantee is a custom user or a customer role.
+	// Grantee is a custom user or a role.
 	Grantee  string `json:"grantee"`
 	Database string `json:"database"`
 	// Schema limits the access to one schema. Leave it nil for the whole
@@ -253,8 +258,8 @@ type SetManagedPostgresAccessRequest struct {
 	Level  ManagedPostgresAccessLevel `json:"level"`
 }
 
-// ManagedPostgresRoleMember is a direct member of a customer role: a user or
-// another role.
+// ManagedPostgresRoleMember is a direct member of a role: a user or another
+// role.
 type ManagedPostgresRoleMember struct {
 	Name string `json:"name"`
 }
@@ -645,9 +650,9 @@ func (f *Client) DeleteManagedPostgresUser(ctx context.Context, id, username str
 	return nil
 }
 
-// ListManagedPostgresRoles returns the cluster's customer roles, sorted by
-// name in byte order, and whether roles can be created on the cluster. It
-// reads every page. A cluster too old to report roles gives an error that
+// ListManagedPostgresRoles returns the cluster's roles, sorted by name in
+// byte order, and whether more can be created on the cluster. It reads every
+// page. A cluster too old to report roles gives an error that
 // IsMaintenanceRequiredError matches.
 func (f *Client) ListManagedPostgresRoles(ctx context.Context, id string) (ManagedPostgresRoleList, error) {
 	ctx = contextWithAction(ctx, managedPostgresRoleList)
@@ -662,14 +667,14 @@ func (f *Client) ListManagedPostgresRoles(ctx context.Context, id string) (Manag
 	return ManagedPostgresRoleList{Roles: roles, RoleCreationEnabled: last.RoleCreationEnabled}, nil
 }
 
-// CreateManagedPostgresRole creates a customer role: a role without login
-// that users and other customer roles can be members of. The name has the
-// format of a user name: lowercase letters, digits, hyphens and underscores,
-// starting and ending with a letter or digit, up to 63 characters. It is
-// sent once: a create that was applied and then answered 503 would come back
-// as a 409 on a second try. A cluster where role creation is not on yet
-// gives an error that IsMaintenanceRequiredError matches.
-// RoleCreationEnabled in ListManagedPostgresRoles says so beforehand.
+// CreateManagedPostgresRole creates a role without login that users and
+// other roles can be members of. The name has the format of a user name:
+// lowercase letters, digits, hyphens and underscores, starting and ending
+// with a letter or digit, up to 63 characters. It is sent once: a create
+// that was applied and then answered 503 would come back as a 409 on a
+// second try. A cluster where role creation is not on yet gives an error
+// that IsMaintenanceRequiredError matches. RoleCreationEnabled in
+// ListManagedPostgresRoles says so beforehand.
 func (f *Client) CreateManagedPostgresRole(ctx context.Context, id, name string) (ManagedPostgresRole, error) {
 	ctx = contextWithAction(ctx, managedPostgresRoleCreate)
 	ctx = fly.WithoutHTTPRetries(ctx)
@@ -684,10 +689,10 @@ func (f *Client) CreateManagedPostgresRole(ctx context.Context, id, name string)
 	return env.Data, nil
 }
 
-// DeleteManagedPostgresRole deletes a customer role, with its memberships
-// and its privileges in every database. The role goes in the query, so any
-// name works. It is sent once: a delete that was applied and then answered
-// 503 would come back as a 404 on a second try. The API refuses, with status
+// DeleteManagedPostgresRole deletes a role, with its memberships and its
+// privileges in every database. The role goes in the query, so any name
+// works. It is sent once: a delete that was applied and then answered 503
+// would come back as a 404 on a second try. The API refuses, with status
 // 400, while the role owns objects or has granted memberships to others.
 func (f *Client) DeleteManagedPostgresRole(ctx context.Context, id, role string) error {
 	ctx = contextWithAction(ctx, managedPostgresRoleDelete)
@@ -704,9 +709,9 @@ func (f *Client) DeleteManagedPostgresRole(ctx context.Context, id, role string)
 	return nil
 }
 
-// ListManagedPostgresRoleMembers returns the direct members of a customer
-// role, sorted by name in byte order. It reads every page. The role goes in
-// the query, so any name works. A 404 matches ErrFlapsNotFound; it means the
+// ListManagedPostgresRoleMembers returns the direct members of a role,
+// sorted by name in byte order. It reads every page. The role goes in the
+// query, so any name works. A 404 matches ErrFlapsNotFound; it means the
 // role, the cluster or the API route is missing. A cluster too old to report
 // roles gives an error that IsMaintenanceRequiredError matches.
 func (f *Client) ListManagedPostgresRoleMembers(ctx context.Context, id, role string) ([]ManagedPostgresRoleMember, error) {
@@ -725,11 +730,10 @@ func (f *Client) ListManagedPostgresRoleMembers(ctx context.Context, id, role st
 	return members, nil
 }
 
-// AddManagedPostgresRoleMember makes a user or another customer role a
-// member of a customer role. Adding a member that is already in the role
-// succeeds, so sending it again is safe. It is sent once. A cluster where
-// role creation is not on yet gives an error that IsMaintenanceRequiredError
-// matches.
+// AddManagedPostgresRoleMember makes a user or another role a member of a
+// role. Adding a member that is already in the role succeeds, so sending it
+// again is safe. It is sent once. A cluster where role creation is not on
+// yet gives an error that IsMaintenanceRequiredError matches.
 func (f *Client) AddManagedPostgresRoleMember(ctx context.Context, id, role, member string) error {
 	ctx = contextWithAction(ctx, managedPostgresRoleMemberAdd)
 	ctx = fly.WithoutHTTPRetries(ctx)
@@ -744,8 +748,8 @@ func (f *Client) AddManagedPostgresRoleMember(ctx context.Context, id, role, mem
 	return nil
 }
 
-// RemoveManagedPostgresRoleMember removes a member from a customer role,
-// whoever granted the membership. Removing a member that is not in the role
+// RemoveManagedPostgresRoleMember removes a member from a role, whoever
+// granted the membership. Removing a member that is not in the role
 // succeeds, as long as both names exist, so sending it again is safe. Both
 // names go in the query, so any name works. It is sent once. It works
 // whether or not role creation is on.
@@ -765,11 +769,11 @@ func (f *Client) RemoveManagedPostgresRoleMember(ctx context.Context, id, role, 
 	return nil
 }
 
-// ListManagedPostgresAccess returns the access of a custom user or a
-// customer role, sorted by database, then schema. It is empty, not nil,
-// when the grantee has none. Privileges on single tables, columns and
-// functions are not listed. They stay in SQL. A cluster too old for access
-// management gives an error that IsMaintenanceRequiredError matches.
+// ListManagedPostgresAccess returns the access of a custom user or a role,
+// sorted by database, then schema. It is empty, not nil, when the grantee
+// has none. Privileges on single tables, columns and functions are not
+// listed. They stay in SQL. A cluster too old for access management gives an
+// error that IsMaintenanceRequiredError matches.
 func (f *Client) ListManagedPostgresAccess(ctx context.Context, id, grantee string) ([]ManagedPostgresAccess, error) {
 	ctx = contextWithAction(ctx, managedPostgresAccessList)
 
@@ -790,12 +794,15 @@ func (f *Client) ListManagedPostgresAccess(ctx context.Context, id, grantee stri
 	return env.Data, nil
 }
 
-// SetManagedPostgresAccess gives a custom user or a customer role read, or
-// read and write, access to a whole database or to one schema. It sets the
-// level, so sending the same request again is safe, and a request with
+// SetManagedPostgresAccess gives a custom user or a role read, or read and
+// write, access to a whole database or to one schema. The access covers only
+// the tables and sequences that schema_admin owns, including ones created
+// later. Those owned by other roles are skipped, and the call still
+// succeeds: their owner has to grant access to them with SQL. The call sets
+// the level, so sending the same request again is safe, and a request with
 // another level replaces the first. It is sent once. A 5xx can come after
-// the change applied. A cluster too old for access management gives an
-// error that IsMaintenanceRequiredError matches.
+// the change applied. A cluster too old for access management gives an error
+// that IsMaintenanceRequiredError matches.
 func (f *Client) SetManagedPostgresAccess(ctx context.Context, id string, req SetManagedPostgresAccessRequest) error {
 	ctx = contextWithAction(ctx, managedPostgresAccessSet)
 	ctx = fly.WithoutHTTPRetries(ctx)
@@ -810,9 +817,10 @@ func (f *Client) SetManagedPostgresAccess(ctx context.Context, id string, req Se
 
 // RemoveManagedPostgresAccess removes a grantee's access to one schema of a
 // database. With a nil schema it removes the grantee's access in the whole
-// database. A pointer to an empty string is sent as is, and the API rejects
-// it. Removing access that is not there succeeds, so sending it again is
-// safe. It is sent once.
+// database. Like SetManagedPostgresAccess, it skips tables and sequences
+// that schema_admin doesn't own. A pointer to an empty string is sent as is,
+// and the API rejects it. Removing access that is not there succeeds, so
+// sending it again is safe. It is sent once.
 func (f *Client) RemoveManagedPostgresAccess(ctx context.Context, id, grantee, database string, schema *string) error {
 	ctx = contextWithAction(ctx, managedPostgresAccessRemove)
 	ctx = fly.WithoutHTTPRetries(ctx)
@@ -1032,8 +1040,8 @@ func (f *Client) CreateManagedPostgresAttachment(ctx context.Context, id string,
 	endpoint := fmt.Sprintf("/postgres/%s/attachments", url.PathEscape(id))
 
 	var env managedPostgresAttachmentEnvelope
-	// Both 200 and 201 are treated as success; the Machines API proxy preserves
-	// ui-ex's find-or-create status distinction.
+	// Both 200 (the attachment existed) and 201 (it was created) are treated
+	// as success.
 	if err := f._sendRequest(ctx, http.MethodPost, endpoint, req, &env, nil); err != nil {
 		return ManagedPostgresAttachment{}, fmt.Errorf("failed to create Managed Postgres attachment: %w", err)
 	}

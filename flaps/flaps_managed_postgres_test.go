@@ -2171,7 +2171,7 @@ func TestListManagedPostgresRolesDoesNotRetryPagingOrVersionErrors(t *testing.T)
 		body   string
 	}{
 		{name: "expired_cursor", status: http.StatusBadRequest, body: `{"error":"cursor is expired"}`},
-		{name: "maintenance_required", status: http.StatusUnprocessableEntity, body: maintenanceRequiredBody("Customer roles are not available on this cluster yet")},
+		{name: "maintenance_required", status: http.StatusUnprocessableEntity, body: maintenanceRequiredBody("Roles are not available on this cluster yet")},
 	}
 
 	for _, tt := range tests {
@@ -2232,7 +2232,7 @@ func maintenanceRequiredBody(message string) string {
 
 func TestManagedPostgresClassifiesMaintenanceRequired(t *testing.T) {
 	const (
-		rolesMessage  = "Customer roles are not available on this cluster yet"
+		rolesMessage  = "Roles are not available on this cluster yet"
 		usersMessage  = "Custom users and database limits are not available on this cluster yet"
 		accessMessage = "Access management is not available on this cluster yet"
 	)

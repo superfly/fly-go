@@ -190,11 +190,11 @@ func IsNameTakenError(err error) bool {
 
 // IsMaintenanceRequiredError reports whether the API refused a call because
 // the resource can't do it yet. Managed Postgres answers this way, with HTTP
-// 422 and the status maintenance_required, when a cluster's agent, Postgres
-// image or Postgres configuration is too old for the call, and when role
-// creation is not on for the cluster. The call changed nothing. The error's
-// message is the API's explanation, and nothing says when the call will
-// work. It reads the status the API sets, never the message.
+// 422 and the status maintenance_required, when a cluster is too old for the
+// call, and when role creation is not on for the cluster. The call changed
+// nothing. The error's message is the API's explanation, and nothing says
+// when the call will work. It reads the status the API sets, never the
+// message.
 func IsMaintenanceRequiredError(err error) bool {
 	code := GetErrorStatusCode(err)
 
