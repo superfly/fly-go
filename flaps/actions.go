@@ -91,4 +91,14 @@ const (
 	managedPostgresAttachmentDelete
 	managedPostgresMaintenanceWindowGet
 	managedPostgresMaintenanceWindowUpdate
+	managedPostgresRoleList
+	managedPostgresRoleMemberList
+	managedPostgresUserDatabasesSet
+	managedPostgresRoleCreate
+	managedPostgresRoleDelete
+	managedPostgresRoleMemberAdd
+	managedPostgresRoleMemberRemove
+	managedPostgresAccessList
+	managedPostgresAccessSet
+	managedPostgresAccessRemove
 )

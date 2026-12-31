@@ -2,11 +2,15 @@ package flaps
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 
 	fly "github.com/superfly/fly-go"
+	"github.com/superfly/fly-go/internal/httpretry"
 )
 
 type ManagedPostgresEndpoint struct {
@@ -108,6 +112,11 @@ const (
 	ManagedPostgresUserRoleSchemaAdmin ManagedPostgresUserRole = "schema_admin"
 	ManagedPostgresUserRoleWriter      ManagedPostgresUserRole = "writer"
 	ManagedPostgresUserRoleReader      ManagedPostgresUserRole = "reader"
+	// ManagedPostgresUserRoleCustom grants nothing by itself. Give the user
+	// access with SetManagedPostgresAccess, with SQL, or by making it a
+	// member of a ManagedPostgresRole. Only users with this role can be
+	// limited to databases.
+	ManagedPostgresUserRoleCustom ManagedPostgresUserRole = "custom"
 )
 
 // ManagedPostgresUser is the public projection of a user within a Managed
@@ -115,6 +124,18 @@ const (
 type ManagedPostgresUser struct {
 	Username string                  `json:"username"`
 	Role     ManagedPostgresUserRole `json:"role"`
+	// Roles lists the roles, as in ManagedPostgresRole, that the user is a
+	// direct member of, sorted by name in byte order. It is nil when the
+	// cluster doesn't report them yet, and empty when the user is in none.
+	Roles []string `json:"roles"`
+	// DatabasesLimited is false when the user can reach every database,
+	// including ones created later. Clusters that can't limit users report
+	// false. For a user with no built-in role, false says nothing about its
+	// access, which comes from its grants.
+	DatabasesLimited bool `json:"databases_limited"`
+	// Databases lists the databases a limited user can reach, sorted by
+	// name. It is empty when DatabasesLimited is false.
+	Databases []string `json:"databases"`
 }
 
 // CreateManagedPostgresUserRequest is the body for
@@ -122,6 +143,10 @@ type ManagedPostgresUser struct {
 type CreateManagedPostgresUserRequest struct {
 	Username string `json:"username"`
 	Role     string `json:"role"`
+	// Databases limits a custom user to these databases. Leave it nil to
+	// give the user every database, including ones created later. A non-nil
+	// empty list is sent as is, and the API rejects it.
+	Databases []string `json:"databases,omitzero"`
 }
 
 // UpdateManagedPostgresUserRoleRequest is the body for
@@ -134,6 +159,109 @@ type UpdateManagedPostgresUserRoleRequest struct {
 // POST /v1/postgres/:id/users/:username/rotate_password.
 type RotateManagedPostgresUserPasswordRequest struct {
 	KillSessions bool `json:"kill_sessions,omitempty"`
+}
+
+// SetManagedPostgresUserDatabasesRequest is the body for
+// PUT /v1/postgres/:id/users/:username/databases. It replaces the user's
+// whole database list.
+type SetManagedPostgresUserDatabasesRequest struct {
+	// DatabasesLimited false gives the user every database, including ones
+	// created later. Databases must then be empty.
+	DatabasesLimited bool `json:"databases_limited"`
+	// Databases is the full list a limited user can reach. It is required
+	// when DatabasesLimited is true. Nil is left out; a non-nil empty list
+	// is sent as is, and the API rejects it for a limited user.
+	Databases []string `json:"databases,omitzero"`
+}
+
+// ManagedPostgresUserList is a cluster's users, and whether the cluster
+// supports custom users.
+type ManagedPostgresUserList struct {
+	Users []ManagedPostgresUser
+	// CustomUsersSupported is true when custom users and database limits
+	// work on the cluster. While it is false, creating a custom user,
+	// changing a user to custom and SetManagedPostgresUserDatabases fail
+	// with an error that IsMaintenanceRequiredError matches.
+	CustomUsersSupported bool
+}
+
+// ManagedPostgresRole is a role without login, created with
+// CreateManagedPostgresRole or with SQL, that users and other roles can be
+// members of. The built-in schema_admin, writer and reader roles are not
+// among them.
+type ManagedPostgresRole struct {
+	Name        string `json:"name"`
+	MemberCount int    `json:"member_count"`
+}
+
+// ManagedPostgresRoleList is a cluster's roles, and whether more can be
+// created on the cluster.
+type ManagedPostgresRoleList struct {
+	// Roles is sorted by name in byte order. It is empty, not nil, when the
+	// cluster has none.
+	Roles []ManagedPostgresRole
+	// RoleCreationEnabled is true when CreateManagedPostgresRole and
+	// AddManagedPostgresRoleMember work on the cluster. While it is false
+	// they fail with an error that IsMaintenanceRequiredError matches.
+	// The rest works either way, on roles the cluster's admins manage.
+	RoleCreationEnabled bool
+}
+
+// managedPostgresRoleCreateRequest is the body for
+// POST /v1/postgres/:id/roles.
+type managedPostgresRoleCreateRequest struct {
+	Name string `json:"name"`
+}
+
+// managedPostgresRoleMemberRequest is the body for
+// POST /v1/postgres/:id/roles/members.
+type managedPostgresRoleMemberRequest struct {
+	Role   string `json:"role"`
+	Member string `json:"member"`
+}
+
+// ManagedPostgresAccessLevel is what a grantee may do with the tables and
+// sequences that schema_admin owns in a database or a schema.
+type ManagedPostgresAccessLevel string
+
+const (
+	// ManagedPostgresAccessLevelRead is SELECT on tables and sequences.
+	ManagedPostgresAccessLevelRead ManagedPostgresAccessLevel = "read"
+	// ManagedPostgresAccessLevelReadWrite adds INSERT, UPDATE and DELETE on
+	// tables, and USAGE and UPDATE on sequences.
+	ManagedPostgresAccessLevelReadWrite ManagedPostgresAccessLevel = "read_write"
+)
+
+// ManagedPostgresAccess is the access a custom user or a role has to one
+// database, or to one schema of it. It covers only the tables and sequences
+// that schema_admin owns, including ones created later, and none that other
+// roles own.
+type ManagedPostgresAccess struct {
+	Database string `json:"database"`
+	// Schema is nil when the access is to the whole database.
+	Schema *string `json:"schema"`
+	// Level is empty when the API sends null, for a level it does not know.
+	Level ManagedPostgresAccessLevel `json:"level"`
+}
+
+// SetManagedPostgresAccessRequest is the body for
+// PUT /v1/postgres/:id/access.
+type SetManagedPostgresAccessRequest struct {
+	// Grantee is a custom user or a role.
+	Grantee  string `json:"grantee"`
+	Database string `json:"database"`
+	// Schema limits the access to one schema. Leave it nil for the whole
+	// database, which replaces any access per schema the grantee had
+	// there. A pointer to an empty string is sent as is, and the API
+	// rejects it.
+	Schema *string                    `json:"schema,omitempty"`
+	Level  ManagedPostgresAccessLevel `json:"level"`
+}
+
+// ManagedPostgresRoleMember is a direct member of a role: a user or another
+// role.
+type ManagedPostgresRoleMember struct {
+	Name string `json:"name"`
 }
 
 // ManagedPostgresDatabase is the public projection of a database within a
@@ -279,7 +407,16 @@ type managedPostgresUserEnvelope struct {
 }
 
 type managedPostgresUserListEnvelope struct {
-	Data []ManagedPostgresUser `json:"data"`
+	Data                 []ManagedPostgresUser `json:"data"`
+	CustomUsersSupported bool                  `json:"custom_users_supported"`
+}
+
+type managedPostgresRoleEnvelope struct {
+	Data ManagedPostgresRole `json:"data"`
+}
+
+type managedPostgresAccessListEnvelope struct {
+	Data []ManagedPostgresAccess `json:"data"`
 }
 
 type managedPostgresDatabaseEnvelope struct {
@@ -306,6 +443,28 @@ type managedPostgresMaintenanceWindowEnvelope struct {
 
 type managedPostgresPlanListEnvelope struct {
 	Data []ManagedPostgresPlan `json:"data"`
+}
+
+// managedPostgresPageEnvelope is one page of a paged Managed Postgres list.
+// NextCursor is missing or empty on the last page. RoleCreationEnabled is
+// sent with every page of the roles list and with no other list.
+type managedPostgresPageEnvelope[T any] struct {
+	Data                []T    `json:"data"`
+	NextCursor          string `json:"next_cursor"`
+	RoleCreationEnabled bool   `json:"role_creation_enabled"`
+}
+
+// managedPostgresUserPath returns the path of a user of a cluster. It refuses
+// the names the API's router can send somewhere else: an empty name, ".",
+// ".." and any name with a slash, such as "a/..", are cleaned out of the path,
+// and the redirect that follows turns the call into a GET of another resource
+// that succeeds. No user name the API accepts has a slash.
+func managedPostgresUserPath(id, username string) (string, error) {
+	if username == "" || username == "." || username == ".." || strings.Contains(username, "/") {
+		return "", fmt.Errorf("invalid Managed Postgres username %q", username)
+	}
+
+	return fmt.Sprintf("/postgres/%s/users/%s", url.PathEscape(id), url.PathEscape(username)), nil
 }
 
 func (f *Client) CreateManagedPostgresCluster(ctx context.Context, req CreateManagedPostgresClusterRequest) (ManagedPostgresCluster, error) {
@@ -379,10 +538,13 @@ func (f *Client) DeleteManagedPostgresCluster(ctx context.Context, id string) er
 func (f *Client) GetManagedPostgresUserCredentials(ctx context.Context, id, username string) (ManagedPostgresUserCredentials, error) {
 	ctx = contextWithAction(ctx, managedPostgresUserCredentialsGet)
 
-	endpoint := fmt.Sprintf("/postgres/%s/users/%s/credentials", url.PathEscape(id), url.PathEscape(username))
+	user, err := managedPostgresUserPath(id, username)
+	if err != nil {
+		return ManagedPostgresUserCredentials{}, fmt.Errorf("failed to get Managed Postgres user credentials: %w", err)
+	}
 
 	var env managedPostgresUserCredentialsEnvelope
-	if err := f._sendRequest(ctx, http.MethodGet, endpoint, nil, &env, nil); err != nil {
+	if err := f._sendRequest(ctx, http.MethodGet, user+"/credentials", nil, &env, nil); err != nil {
 		return ManagedPostgresUserCredentials{}, fmt.Errorf("failed to get Managed Postgres user credentials: %w", err)
 	}
 
@@ -390,20 +552,34 @@ func (f *Client) GetManagedPostgresUserCredentials(ctx context.Context, id, user
 }
 
 func (f *Client) ListManagedPostgresUsers(ctx context.Context, id string) ([]ManagedPostgresUser, error) {
+	list, err := f.ListManagedPostgresUsersWithSupport(ctx, id)
+
+	return list.Users, err
+}
+
+// ListManagedPostgresUsersWithSupport returns the cluster's users, and
+// whether the cluster supports custom users and database limits.
+func (f *Client) ListManagedPostgresUsersWithSupport(ctx context.Context, id string) (ManagedPostgresUserList, error) {
 	ctx = contextWithAction(ctx, managedPostgresUserList)
 
 	endpoint := fmt.Sprintf("/postgres/%s/users", url.PathEscape(id))
 
 	var env managedPostgresUserListEnvelope
 	if err := f._sendRequest(ctx, http.MethodGet, endpoint, nil, &env, nil); err != nil {
-		return nil, fmt.Errorf("failed to list Managed Postgres users: %w", err)
+		return ManagedPostgresUserList{}, fmt.Errorf("failed to list Managed Postgres users: %w", err)
 	}
 
-	return env.Data, nil
+	return ManagedPostgresUserList{Users: env.Data, CustomUsersSupported: env.CustomUsersSupported}, nil
 }
 
+// CreateManagedPostgresUser creates a user. It is sent once: a create that
+// was applied and then answered 503 would come back as "User already exists"
+// on a second try. After a 5xx, list the users before trying again. A
+// cluster too old for custom users or database limits gives an error that
+// IsMaintenanceRequiredError matches.
 func (f *Client) CreateManagedPostgresUser(ctx context.Context, id string, req CreateManagedPostgresUserRequest) (ManagedPostgresUser, error) {
 	ctx = contextWithAction(ctx, managedPostgresUserCreate)
+	ctx = fly.WithoutHTTPRetries(ctx)
 
 	endpoint := fmt.Sprintf("/postgres/%s/users", url.PathEscape(id))
 
@@ -415,10 +591,19 @@ func (f *Client) CreateManagedPostgresUser(ctx context.Context, id string, req C
 	return env.Data, nil
 }
 
+// UpdateManagedPostgresUserRole changes a user's role. It is sent once. A
+// 500 or a 503 can come after the change applied, and sending the same
+// request again is safe and finishes it. A cluster too old for custom users
+// gives an error that IsMaintenanceRequiredError matches.
 func (f *Client) UpdateManagedPostgresUserRole(ctx context.Context, id, username string, req UpdateManagedPostgresUserRoleRequest) error {
 	ctx = contextWithAction(ctx, managedPostgresUserUpdate)
+	ctx = fly.WithoutHTTPRetries(ctx)
 
-	endpoint := fmt.Sprintf("/postgres/%s/users/%s", url.PathEscape(id), url.PathEscape(username))
+	endpoint, err := managedPostgresUserPath(id, username)
+	if err != nil {
+		return fmt.Errorf("failed to update Managed Postgres user role: %w", err)
+	}
+
 	if err := f._sendRequest(ctx, http.MethodPatch, endpoint, req, nil, nil); err != nil {
 		return fmt.Errorf("failed to update Managed Postgres user role: %w", err)
 	}
@@ -430,25 +615,298 @@ func (f *Client) RotateManagedPostgresUserPassword(ctx context.Context, id, user
 	ctx = contextWithAction(ctx, managedPostgresUserRotatePassword)
 	ctx = fly.WithoutHTTPRetries(ctx)
 
-	endpoint := fmt.Sprintf("/postgres/%s/users/%s/rotate_password", url.PathEscape(id), url.PathEscape(username))
+	user, err := managedPostgresUserPath(id, username)
+	if err != nil {
+		return ManagedPostgresUserCredentials{}, fmt.Errorf("failed to rotate Managed Postgres user password: %w", err)
+	}
 
 	var env managedPostgresUserCredentialsEnvelope
-	if err := f._sendRequest(ctx, http.MethodPost, endpoint, req, &env, nil); err != nil {
+	if err := f._sendRequest(ctx, http.MethodPost, user+"/rotate_password", req, &env, nil); err != nil {
 		return ManagedPostgresUserCredentials{}, fmt.Errorf("failed to rotate Managed Postgres user password: %w", err)
 	}
 
 	return env.Data, nil
 }
 
+// DeleteManagedPostgresUser deletes a user. It is sent once: a delete that
+// was applied and then answered 503 would come back as "User not found" on a
+// second try. The API refuses, with status 400 and a message that says
+// where, while the user owns objects or has granted role memberships to
+// others. A 500 can come after the user was deleted, and sending the same
+// request again finishes the cleanup or answers 404.
 func (f *Client) DeleteManagedPostgresUser(ctx context.Context, id, username string) error {
 	ctx = contextWithAction(ctx, managedPostgresUserDelete)
+	ctx = fly.WithoutHTTPRetries(ctx)
 
-	endpoint := fmt.Sprintf("/postgres/%s/users/%s", url.PathEscape(id), url.PathEscape(username))
+	endpoint, err := managedPostgresUserPath(id, username)
+	if err != nil {
+		return fmt.Errorf("failed to delete Managed Postgres user: %w", err)
+	}
+
 	if err := f._sendRequest(ctx, http.MethodDelete, endpoint, nil, nil, nil); err != nil {
 		return fmt.Errorf("failed to delete Managed Postgres user: %w", err)
 	}
 
 	return nil
+}
+
+// ListManagedPostgresRoles returns the cluster's roles, sorted by name in
+// byte order, and whether more can be created on the cluster. It reads every
+// page. A cluster too old to report roles gives an error that
+// IsMaintenanceRequiredError matches.
+func (f *Client) ListManagedPostgresRoles(ctx context.Context, id string) (ManagedPostgresRoleList, error) {
+	ctx = contextWithAction(ctx, managedPostgresRoleList)
+
+	endpoint := fmt.Sprintf("/postgres/%s/roles", url.PathEscape(id))
+
+	roles, last, err := listManagedPostgresPages[ManagedPostgresRole](ctx, f, endpoint, url.Values{})
+	if err != nil {
+		return ManagedPostgresRoleList{}, fmt.Errorf("failed to list Managed Postgres roles: %w", err)
+	}
+
+	return ManagedPostgresRoleList{Roles: roles, RoleCreationEnabled: last.RoleCreationEnabled}, nil
+}
+
+// CreateManagedPostgresRole creates a role without login that users and
+// other roles can be members of. The name has the format of a user name:
+// lowercase letters, digits, hyphens and underscores, starting and ending
+// with a letter or digit, up to 63 characters. It is sent once: a create
+// that was applied and then answered 503 would come back as a 409 on a
+// second try. A cluster where role creation is not on yet gives an error
+// that IsMaintenanceRequiredError matches. RoleCreationEnabled in
+// ListManagedPostgresRoles says so beforehand.
+func (f *Client) CreateManagedPostgresRole(ctx context.Context, id, name string) (ManagedPostgresRole, error) {
+	ctx = contextWithAction(ctx, managedPostgresRoleCreate)
+	ctx = fly.WithoutHTTPRetries(ctx)
+
+	endpoint := fmt.Sprintf("/postgres/%s/roles", url.PathEscape(id))
+
+	var env managedPostgresRoleEnvelope
+	if err := f._sendRequest(ctx, http.MethodPost, endpoint, managedPostgresRoleCreateRequest{Name: name}, &env, nil); err != nil {
+		return ManagedPostgresRole{}, fmt.Errorf("failed to create Managed Postgres role: %w", err)
+	}
+
+	return env.Data, nil
+}
+
+// DeleteManagedPostgresRole deletes a role, with its memberships and its
+// privileges in every database. The role goes in the query, so any name
+// works. It is sent once: a delete that was applied and then answered 503
+// would come back as a 404 on a second try. The API refuses, with status
+// 400, while the role owns objects or has granted memberships to others.
+func (f *Client) DeleteManagedPostgresRole(ctx context.Context, id, role string) error {
+	ctx = contextWithAction(ctx, managedPostgresRoleDelete)
+	ctx = fly.WithoutHTTPRetries(ctx)
+
+	query := url.Values{}
+	query.Set("role", role)
+
+	endpoint := fmt.Sprintf("/postgres/%s/roles?%s", url.PathEscape(id), query.Encode())
+	if err := f._sendRequest(ctx, http.MethodDelete, endpoint, nil, nil, nil); err != nil {
+		return fmt.Errorf("failed to delete Managed Postgres role: %w", err)
+	}
+
+	return nil
+}
+
+// ListManagedPostgresRoleMembers returns the direct members of a role,
+// sorted by name in byte order. It reads every page. The role goes in the
+// query, so any name works. A 404 matches ErrFlapsNotFound; it means the
+// role, the cluster or the API route is missing. A cluster too old to report
+// roles gives an error that IsMaintenanceRequiredError matches.
+func (f *Client) ListManagedPostgresRoleMembers(ctx context.Context, id, role string) ([]ManagedPostgresRoleMember, error) {
+	ctx = contextWithAction(ctx, managedPostgresRoleMemberList)
+
+	endpoint := fmt.Sprintf("/postgres/%s/roles/members", url.PathEscape(id))
+
+	query := url.Values{}
+	query.Set("role", role)
+
+	members, _, err := listManagedPostgresPages[ManagedPostgresRoleMember](ctx, f, endpoint, query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list Managed Postgres role members: %w", err)
+	}
+
+	return members, nil
+}
+
+// AddManagedPostgresRoleMember makes a user or another role a member of a
+// role. Adding a member that is already in the role succeeds, so sending it
+// again is safe. It is sent once. A cluster where role creation is not on
+// yet gives an error that IsMaintenanceRequiredError matches.
+func (f *Client) AddManagedPostgresRoleMember(ctx context.Context, id, role, member string) error {
+	ctx = contextWithAction(ctx, managedPostgresRoleMemberAdd)
+	ctx = fly.WithoutHTTPRetries(ctx)
+
+	endpoint := fmt.Sprintf("/postgres/%s/roles/members", url.PathEscape(id))
+
+	req := managedPostgresRoleMemberRequest{Role: role, Member: member}
+	if err := f._sendRequest(ctx, http.MethodPost, endpoint, req, nil, nil); err != nil {
+		return fmt.Errorf("failed to add Managed Postgres role member: %w", err)
+	}
+
+	return nil
+}
+
+// RemoveManagedPostgresRoleMember removes a member from a role, whoever
+// granted the membership. Removing a member that is not in the role
+// succeeds, as long as both names exist, so sending it again is safe. Both
+// names go in the query, so any name works. It is sent once. It works
+// whether or not role creation is on.
+func (f *Client) RemoveManagedPostgresRoleMember(ctx context.Context, id, role, member string) error {
+	ctx = contextWithAction(ctx, managedPostgresRoleMemberRemove)
+	ctx = fly.WithoutHTTPRetries(ctx)
+
+	query := url.Values{}
+	query.Set("role", role)
+	query.Set("member", member)
+
+	endpoint := fmt.Sprintf("/postgres/%s/roles/members?%s", url.PathEscape(id), query.Encode())
+	if err := f._sendRequest(ctx, http.MethodDelete, endpoint, nil, nil, nil); err != nil {
+		return fmt.Errorf("failed to remove Managed Postgres role member: %w", err)
+	}
+
+	return nil
+}
+
+// ListManagedPostgresAccess returns the access of a custom user or a role,
+// sorted by database, then schema. It is empty, not nil, when the grantee
+// has none. Privileges on single tables, columns and functions are not
+// listed. They stay in SQL. A cluster too old for access management gives an
+// error that IsMaintenanceRequiredError matches.
+func (f *Client) ListManagedPostgresAccess(ctx context.Context, id, grantee string) ([]ManagedPostgresAccess, error) {
+	ctx = contextWithAction(ctx, managedPostgresAccessList)
+
+	query := url.Values{}
+	query.Set("grantee", grantee)
+
+	endpoint := fmt.Sprintf("/postgres/%s/access?%s", url.PathEscape(id), query.Encode())
+
+	var env managedPostgresAccessListEnvelope
+	if err := f._sendRequest(ctx, http.MethodGet, endpoint, nil, &env, nil); err != nil {
+		return nil, fmt.Errorf("failed to list Managed Postgres access: %w", err)
+	}
+
+	if env.Data == nil {
+		return []ManagedPostgresAccess{}, nil
+	}
+
+	return env.Data, nil
+}
+
+// SetManagedPostgresAccess gives a custom user or a role read, or read and
+// write, access to a whole database or to one schema. The access covers only
+// the tables and sequences that schema_admin owns, including ones created
+// later. Those owned by other roles are skipped, and the call still
+// succeeds: their owner has to grant access to them with SQL. The call sets
+// the level, so sending the same request again is safe, and a request with
+// another level replaces the first. It is sent once. A 5xx can come after
+// the change applied. A cluster too old for access management gives an error
+// that IsMaintenanceRequiredError matches.
+func (f *Client) SetManagedPostgresAccess(ctx context.Context, id string, req SetManagedPostgresAccessRequest) error {
+	ctx = contextWithAction(ctx, managedPostgresAccessSet)
+	ctx = fly.WithoutHTTPRetries(ctx)
+
+	endpoint := fmt.Sprintf("/postgres/%s/access", url.PathEscape(id))
+	if err := f._sendRequest(ctx, http.MethodPut, endpoint, req, nil, nil); err != nil {
+		return fmt.Errorf("failed to set Managed Postgres access: %w", err)
+	}
+
+	return nil
+}
+
+// RemoveManagedPostgresAccess removes a grantee's access to one schema of a
+// database. With a nil schema it removes the grantee's access in the whole
+// database. Like SetManagedPostgresAccess, it skips tables and sequences
+// that schema_admin doesn't own. A pointer to an empty string is sent as is,
+// and the API rejects it. Removing access that is not there succeeds, so
+// sending it again is safe. It is sent once.
+func (f *Client) RemoveManagedPostgresAccess(ctx context.Context, id, grantee, database string, schema *string) error {
+	ctx = contextWithAction(ctx, managedPostgresAccessRemove)
+	ctx = fly.WithoutHTTPRetries(ctx)
+
+	query := url.Values{}
+	query.Set("grantee", grantee)
+	query.Set("database", database)
+	if schema != nil {
+		query.Set("schema", *schema)
+	}
+
+	endpoint := fmt.Sprintf("/postgres/%s/access?%s", url.PathEscape(id), query.Encode())
+	if err := f._sendRequest(ctx, http.MethodDelete, endpoint, nil, nil, nil); err != nil {
+		return fmt.Errorf("failed to remove Managed Postgres access: %w", err)
+	}
+
+	return nil
+}
+
+// SetManagedPostgresUserDatabases replaces the databases a custom user can
+// reach. Limiting a user ends its sessions in the databases it loses.
+//
+// The cluster waits up to 5 seconds for those sessions to end, so a session
+// can outlive a call that returned no error. The call is a full replace, so
+// sending the same request again is safe, and it ends such a session. The
+// call is sent once. A 5xx can come after the change applied. A cluster too
+// old for database limits gives an error that IsMaintenanceRequiredError
+// matches.
+func (f *Client) SetManagedPostgresUserDatabases(ctx context.Context, id, username string, req SetManagedPostgresUserDatabasesRequest) error {
+	ctx = contextWithAction(ctx, managedPostgresUserDatabasesSet)
+	ctx = fly.WithoutHTTPRetries(ctx)
+
+	user, err := managedPostgresUserPath(id, username)
+	if err != nil {
+		return fmt.Errorf("failed to set Managed Postgres user databases: %w", err)
+	}
+
+	if err := f._sendRequest(ctx, http.MethodPut, user+"/databases", req, nil, nil); err != nil {
+		return fmt.Errorf("failed to set Managed Postgres user databases: %w", err)
+	}
+
+	return nil
+}
+
+// managedPostgresPageSize is the largest page the API serves.
+const managedPostgresPageSize = 1_000
+
+// listManagedPostgresPages reads every page of a paged Managed Postgres list.
+// query holds the list's own parameters; limit and cursor are added here.
+// Only a failed page is retried. Error statuses are retried here and nowhere
+// else: the HTTP client's own retry of them is off, or a 502 or 503 would be
+// sent 16 times. The HTTP client still retries temporary network errors and a
+// missing API host. Any page that still fails fails the whole call. An empty list is a non-nil empty slice.
+// The last page read is returned too, for the fields sent beside the items.
+func listManagedPostgresPages[T any](ctx context.Context, f *Client, endpoint string, query url.Values) ([]T, managedPostgresPageEnvelope[T], error) {
+	ctx = httpretry.WithoutStatusRetries(ctx)
+
+	items := []T{}
+	seen := map[string]bool{}
+	var cursor string
+	for {
+		query.Set("limit", strconv.Itoa(managedPostgresPageSize))
+		if cursor != "" {
+			query.Set("cursor", cursor)
+		}
+
+		var page managedPostgresPageEnvelope[T]
+		err := retryListAppsPage(ctx, func() error {
+			page = managedPostgresPageEnvelope[T]{}
+			return f._sendRequest(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil, &page, nil)
+		})
+		if err != nil {
+			return nil, page, err
+		}
+
+		items = append(items, page.Data...)
+		if page.NextCursor == "" {
+			return items, page, nil
+		}
+		// A cursor seen before means the server is looping.
+		if seen[page.NextCursor] {
+			return nil, page, errors.New("server returned the same cursor again")
+		}
+		seen[page.NextCursor] = true
+		cursor = page.NextCursor
+	}
 }
 
 func (f *Client) ListManagedPostgresDatabases(ctx context.Context, id string) ([]ManagedPostgresDatabase, error) {
@@ -582,8 +1040,8 @@ func (f *Client) CreateManagedPostgresAttachment(ctx context.Context, id string,
 	endpoint := fmt.Sprintf("/postgres/%s/attachments", url.PathEscape(id))
 
 	var env managedPostgresAttachmentEnvelope
-	// Both 200 and 201 are treated as success; the Machines API proxy preserves
-	// ui-ex's find-or-create status distinction.
+	// Both 200 (the attachment existed) and 201 (it was created) are treated
+	// as success.
 	if err := f._sendRequest(ctx, http.MethodPost, endpoint, req, &env, nil); err != nil {
 		return ManagedPostgresAttachment{}, fmt.Errorf("failed to create Managed Postgres attachment: %w", err)
 	}

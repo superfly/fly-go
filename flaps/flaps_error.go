@@ -20,6 +20,7 @@ const (
 	regionOOCapacity        StatusCode = "insufficient_capacity"
 	volumePlacementCapacity StatusCode = "volume_placement_capacity"
 	nameTaken               StatusCode = "name_taken"
+	maintenanceRequired     StatusCode = "maintenance_required"
 )
 
 type errorResponse struct {
@@ -185,6 +186,19 @@ func IsNameTakenError(err error) bool {
 	}
 
 	return strings.Contains(err.Error(), legacyNameTakenMessage)
+}
+
+// IsMaintenanceRequiredError reports whether the API refused a call because
+// the resource can't do it yet. Managed Postgres answers this way, with HTTP
+// 422 and the status maintenance_required, when a cluster is too old for the
+// call, and when role creation is not on for the cluster. The call changed
+// nothing. The error's message is the API's explanation, and nothing says
+// when the call will work. It reads the status the API sets, never the
+// message.
+func IsMaintenanceRequiredError(err error) bool {
+	code := GetErrorStatusCode(err)
+
+	return code != nil && *code == maintenanceRequired
 }
 
 // CapacityScope says which pool of resources a Machines API call ran out
