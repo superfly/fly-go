@@ -23,7 +23,7 @@ func (f *Client) ListAppSecrets(ctx context.Context, appName string, version *ui
 
 	qs := url.Values{}
 	if version != nil {
-		qs.Set("version", fmt.Sprintf("%d", *version))
+		qs.Set("min_version", fmt.Sprintf("%d", *version))
 	}
 	if showSecrets {
 		qs.Set("show_secrets", "true")
@@ -42,7 +42,7 @@ func (f *Client) GetAppSecrets(ctx context.Context, appName, name string, versio
 
 	qs := url.Values{}
 	if version != nil {
-		qs.Set("version", fmt.Sprintf("%d", *version))
+		qs.Set("min_version", fmt.Sprintf("%d", *version))
 	}
 	if showSecrets {
 		qs.Set("show_secrets", "true")

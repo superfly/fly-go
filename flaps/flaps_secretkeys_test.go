@@ -45,7 +45,7 @@ func TestSecretKeyVersionQuery(t *testing.T) {
 		query   string
 	}{
 		{name: "latest", version: nil, query: ""},
-		{name: "versioned", version: &version, query: "?version=7"},
+		{name: "versioned", version: &version, query: "?min_version=7"},
 	}
 
 	for _, operation := range operations {
