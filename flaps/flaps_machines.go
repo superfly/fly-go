@@ -12,6 +12,7 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 	fly "github.com/superfly/fly-go"
+	"github.com/superfly/fly-go/internal/httpretry"
 )
 
 var NonceHeader = "fly-machine-lease-nonce"
@@ -204,6 +205,7 @@ func (f *Client) ListActive(ctx context.Context, appName string) ([]*fly.Machine
 // Destroyed machines and console machines are excluded.
 // Unlike other List functions, this function retries multiple times.
 func (f *Client) ListFlyAppsMachines(ctx context.Context, appName string) ([]*fly.Machine, *fly.Machine, error) {
+	ctx = httpretry.WithInventoryRead(ctx, appName)
 	var allMachines []*fly.Machine
 	b := backoff.NewExponentialBackOff()
 	b.InitialInterval = 500 * time.Millisecond
@@ -213,7 +215,7 @@ func (f *Client) ListFlyAppsMachines(ctx context.Context, appName string) ([]*fl
 	err := backoff.Retry(func() error {
 		err := f.sendRequestMachines(ctx, appName, http.MethodGet, "", nil, &allMachines, nil)
 		if err != nil {
-			if errors.Is(err, ErrFlapsNotFound) {
+			if errors.Is(err, ErrFlapsNotFound) && !httpretry.InventoryTimedOut(ctx) {
 				return err
 			} else {
 				return backoff.Permanent(err)

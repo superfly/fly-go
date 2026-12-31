@@ -173,6 +173,7 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 	var sendErr error
 	var attempts int
 	var reason string
+	var inventoryDeadline time.Time
 	attempt := func() error {
 		attempts++
 		attemptCtx := ctx
@@ -185,7 +186,29 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 		if attempts > 1 {
 			attemptCtx = httpretry.WithFlapsRetry(attemptCtx)
 		}
-		resp, err := f.do(attemptCtx, method, endpoint, in, headers) //nolint:bodyclose // consumeResponse closes it
+		final := !inventoryDeadline.IsZero()
+		client := f.httpClient
+		if final {
+			// One final GET, including body decoding, inside the remaining
+			// budget. A redirect must not turn it into another request.
+			var cancel context.CancelFunc
+			attemptCtx, cancel = context.WithDeadline(fly.WithoutHTTPRetries(attemptCtx), inventoryDeadline)
+			defer cancel()
+			if err := ctx.Err(); err != nil {
+				return backoff.Permanent(err)
+			}
+			if attemptCtx.Err() != nil {
+				return backoff.Permanent(sendErr)
+			}
+			single := *client
+			single.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			client = &single
+		}
+		resp, err := f.do(attemptCtx, client, method, endpoint, in, headers) //nolint:bodyclose // consumeResponse closes it
+		if final && ctx.Err() == nil && attemptCtx.Err() == context.DeadlineExceeded && errors.Is(err, context.DeadlineExceeded) {
+			// Keep the original socket error when our own budget expires before headers.
+			err = sendErr
+		}
 		sendErr = err
 		if err == nil {
 			var retry bool
@@ -194,8 +217,14 @@ func (f *Client) sendRequestWithStatus(ctx context.Context, method, endpoint str
 			if retry {
 				reason = "http2_peer_reset"
 			}
+		} else if attempts == 1 && ctx.Err() == nil && httpretry.InventoryTimedOut(ctx) {
+			reason = "winsock_timeout"
+			inventoryDeadline = time.Now().Add(5 * time.Second)
 		} else {
 			reason = retryReason(err)
+		}
+		if final {
+			reason = ""
 		}
 		if observation != nil && (err != nil || attempts > 1) {
 			observation.record(span, attempts, reason, err, sendErr == nil)
@@ -279,7 +308,7 @@ func isPeerInternalReset(err error) bool {
 	return ok && stream.Code == http2.ErrCodeInternal && stream.Cause != nil && stream.Cause.Error() == "received from peer"
 }
 
-func (f *Client) do(ctx context.Context, method, endpoint string, in interface{}, headers map[string][]string) (*http.Response, error) {
+func (f *Client) do(ctx context.Context, client *http.Client, method, endpoint string, in interface{}, headers map[string][]string) (*http.Response, error) {
 	req, err := f.NewRequest(ctx, method, endpoint, in, headers)
 	if err != nil {
 		return nil, err
@@ -288,7 +317,7 @@ func (f *Client) do(ctx context.Context, method, endpoint string, in interface{}
 	req.Header.Set("User-Agent", f.userAgent)
 	f.attachAffinity(req)
 
-	resp, err := f.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err == nil {
 		f.captureAffinity(resp)
 	}

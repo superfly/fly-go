@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
+	"github.com/superfly/fly-go/internal/httpretry"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -71,6 +72,7 @@ func WithAppNameCheck(ctx context.Context) context.Context {
 }
 
 func (f *Client) GetApp(ctx context.Context, name string) (app *App, err error) {
+	ctx = httpretry.WithInventoryRead(ctx, name)
 	path := "/apps/" + url.PathEscape(name)
 	if check, _ := ctx.Value(appNameCheckKey{}).(bool); check {
 		path += "?wait=false"
