@@ -38,6 +38,7 @@ func NewHTTPClient(logger Logger, transport http.RoundTripper) (*http.Client, er
 	)
 
 	retryTransport := rehttp.NewTransport(transport, retry, delay)
+	retryTransport.RoundTripper = httpretry.TrackInventoryAttempts(retryTransport.RoundTripper, retriesDisabled)
 	if logger != nil {
 		return &http.Client{
 			Transport: &LoggingTransport{

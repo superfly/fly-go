@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	fly "github.com/superfly/fly-go"
+	"github.com/superfly/fly-go/internal/httpretry"
 )
 
 var destroyedVolumeStates = []string{"scheduling_destroy", "fork_cleanup", "waiting_for_detach", "pending_destroy", "destroying"}
@@ -32,7 +33,7 @@ func (f *Client) GetAllVolumes(ctx context.Context, appName string) ([]fly.Volum
 }
 
 func (f *Client) GetVolumes(ctx context.Context, appName string) ([]fly.Volume, error) {
-	volumes, err := f.GetAllVolumes(ctx, appName)
+	volumes, err := f.GetAllVolumes(httpretry.WithInventoryRead(ctx, appName), appName)
 	if err != nil {
 		return nil, err
 	}
